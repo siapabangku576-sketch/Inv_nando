@@ -32,7 +32,7 @@ export function createEmptyState(overrides = {}) {
   const initialPassword = overrides.ownerPassword || 'master123';
 
   const state = {
-    schemaVersion: 3,
+    schemaVersion: 4,
     isDemo: Boolean(overrides.isDemo),
     business: {
       id: businessId,
@@ -4216,8 +4216,70 @@ export class IStockEngine {
   }
 
   // --------------------------------------------------------------------------
-  // 9. BACKUP & RESTORE (JSON Export/Import with Integrity Check)
+  // 9. CLEAR DATABASE (KEEP SETTINGS) & BACKUP / RESTORE
   // --------------------------------------------------------------------------
+  clearDatabaseKeepSettings({ preserveOpeningFinance = !this.state.isDemo } = {}) {
+    const prevIsDemo = Boolean(this.state.isDemo);
+    const savedOpening = preserveOpeningFinance && this.state.openingFinance ? structuredClone(this.state.openingFinance) : null;
+
+    // Clean "(Demo)" suffix from business name if clearing from demo state
+    if (prevIsDemo && this.state.business?.name) {
+      const cleanedName = String(this.state.business.name).replace(/\s*\(Demo\)\s*/gi, '').trim();
+      this.state.business.name = cleanedName || 'iStock Store';
+    }
+
+    // Preserve all settings: business, users, stores, productModels, iphoneColors,
+    // productVariants, accounts, paymentMethods, platforms, settlementRules,
+    // expenseCategories, resellerPjs, resellerTippers, resellerSuppliers, savedContacts, chartOfAccounts.
+    this.state.isDemo = false;
+    this.state.schemaVersion = 4;
+
+    // Empty all operational & transactional records
+    this.state.inventoryUnits = [];
+    this.state.stockMovements = [];
+    this.state.sales = [];
+    this.state.barters = [];
+    this.state.resellerOrders = [];
+    this.state.payments = [];
+    this.state.settlements = [];
+    this.state.settlementAllocations = [];
+    this.state.expenses = [];
+    this.state.transfers = [];
+    this.state.capitalTransactions = [];
+    this.state.stockOpnames = [];
+    this.state.journalEntries = [];
+    this.state.auditLogs = [];
+    this.state.sequences = { sale: 0, barter: 0, payment: 0, stockOpname: 0, reseller: 0 };
+
+    if (savedOpening) {
+      // Keep user's saved Opening Finance settings & re-post balanced opening journals
+      this.state.openingFinance = savedOpening;
+      const acctBalances = (this.state.accounts || []).map((a) => ({
+        accountId: a.id,
+        amount: Number(a.openingBalance || 0),
+      }));
+      this.saveOpeningFinances({
+        cutoffDate: savedOpening.cutoffDate || todayWIB(),
+        accountBalances: acctBalances,
+        openingInventoryValue: Number(savedOpening.openingInventoryValue || 0),
+        openingReceivable: Number(savedOpening.openingReceivable || 0),
+        openingPayable: Number(savedOpening.openingPayable || 0),
+        notes: savedOpening.notes || '',
+      });
+      this.state.auditLogs = [];
+      return this.state;
+    }
+
+    // Otherwise reset account opening balances to Rp0 so Balance Sheet = Rp0 cleanly
+    this.state.openingFinance = null;
+    for (const acc of this.state.accounts || []) {
+      acc.openingBalance = 0;
+    }
+
+    this._notify();
+    return this.state;
+  }
+
   exportBackupJSON() {
     return JSON.stringify(
       {

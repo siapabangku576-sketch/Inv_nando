@@ -176,3 +176,8 @@ CREATE POLICY "Authenticated manage barter_transactions" ON public.barter_transa
 DROP POLICY IF EXISTS "Authenticated manage reseller_orders" ON public.reseller_orders;
 CREATE POLICY "Authenticated manage reseller_orders" ON public.reseller_orders FOR ALL TO authenticated USING (TRUE) WITH CHECK (TRUE);
 
+-- 10. Pastikan hak akses GRANT tersedia untuk authenticated & service_role
+GRANT USAGE ON SCHEMA public TO authenticated, service_role;
+GRANT ALL ON TABLE public.app_user_profiles, public.istock_cloud_state, public.iphone_colors, public.barter_transactions, public.reseller_orders TO authenticated, service_role;
+
+

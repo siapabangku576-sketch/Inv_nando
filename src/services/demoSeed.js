@@ -559,3 +559,17 @@ export function createDemoState(baseDate = todayWIB()) {
 
   return engine.state;
 }
+
+/**
+ * Clean production-ready initial state:
+ * 100% empty operational/transactional database (0 units, 0 sales, 0 barters,
+ * 0 reseller orders, 0 expenses, 0 transfers, 0 opnames, Rp0 balance sheet),
+ * while keeping all standard Settings (stores, models, colors, payment methods,
+ * platforms, accounts, expense categories, master dropdowns & user accounts).
+ */
+export function createCleanSettingsState(baseDate = todayWIB()) {
+  const demo = createDemoState(baseDate);
+  const engine = new IStockEngine(demo);
+  engine.clearDatabaseKeepSettings({ preserveOpeningFinance: false });
+  return engine.state;
+}

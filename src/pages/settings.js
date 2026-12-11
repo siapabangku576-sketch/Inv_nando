@@ -1466,7 +1466,8 @@ function renderBackupAuditTab(container, engine) {
           <hr style="border:none;border-top:1px solid var(--border);margin:4px 0;" />
           <div style="display:flex;gap:8px;flex-wrap:wrap;">
             <button type="button" class="btn btn-secondary btn-sm" id="btn-load-demo">Muat Data Simulasi</button>
-            <button type="button" class="btn btn-danger btn-sm" id="btn-reset-clean">Mulai Data Kosong</button>
+            <button type="button" class="btn btn-danger btn-sm" id="btn-clear-keep-settings">Kosongkan Data (Simpan Pengaturan)</button>
+            <button type="button" class="btn btn-secondary btn-sm" id="btn-reset-clean">Reset Total Semua</button>
           </div>
         </div>
       </div>
@@ -1575,6 +1576,19 @@ function renderBackupAuditTab(container, engine) {
       onConfirm: () => {
         appStore.loadDemoDataset();
         showToast('Dataset simulasi demo berhasil dimuat');
+      },
+    });
+  });
+
+  container.querySelector('#btn-clear-keep-settings')?.addEventListener('click', () => {
+    openConfirmDialog({
+      title: 'Kosongkan Semua Data Kecuali Pengaturan?',
+      message: 'Seluruh data stok IMEI, penjualan, barter, reseller, pencairan dana, pengeluaran, mutasi, stock opname, jurnal & audit log akan dikosongkan. Semua Pengaturan (identitas bisnis, cabang, model, warna, dropdown PJ/Tipper/Supplier, platform, metode bayar, rekening, kategori & akun pengguna) tetap aman.',
+      confirmLabel: 'Ya, Kosongkan Data',
+      danger: true,
+      onConfirm: () => {
+        appStore.clearDatabaseKeepSettings({ preserveOpeningFinance: false });
+        showToast('Seluruh database transaksi dikosongkan. Pengaturan tetap tersimpan.');
       },
     });
   });

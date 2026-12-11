@@ -5,7 +5,7 @@
 // ============================================================================
 
 import { createEmptyState, IStockEngine } from './engine.js';
-import { createDemoState } from './demoSeed.js';
+import { createCleanSettingsState, createDemoState } from './demoSeed.js';
 import { supabaseAdapter } from './supabaseAdapter.js';
 import { todayWIB } from '../utils/format.js';
 
@@ -26,14 +26,16 @@ class AppStore {
 
   init() {
     let loaded = null;
+    let migratedFromLegacy = false;
     try {
       if (typeof localStorage !== 'undefined') {
         const raw = localStorage.getItem(STORAGE_KEY);
         if (raw) {
           const parsed = JSON.parse(raw);
           if (parsed && parsed.business && Array.isArray(parsed.journalEntries)) {
-            if (!(parsed.isDemo && (parsed.schemaVersion || 1) < 3)) {
-              loaded = parsed;
+            loaded = parsed;
+            if ((parsed.schemaVersion || 1) < 4) {
+              migratedFromLegacy = true;
             }
           }
         }
@@ -42,12 +44,17 @@ class AppStore {
       loaded = null;
     }
 
-    const initialState = loaded || createDemoState();
+    const initialState = loaded || createCleanSettingsState();
     this.engine = new IStockEngine(initialState, (nextState) => {
       this._persist(nextState);
       this._scheduleCloudPush(nextState);
       this._emit();
     });
+    if (migratedFromLegacy) {
+      // One-time clean reset to schemaVersion 4: empty all operational data while preserving all Settings
+      this.engine.clearDatabaseKeepSettings({ preserveOpeningFinance: !this.engine.state.isDemo });
+      this._persist(this.engine.state);
+    }
     this.lastAutoSettledCount = this.engine.processAutoSettlements(todayWIB()).length;
     if (!loaded) {
       this._persist(this.engine.state);
@@ -113,6 +120,10 @@ class AppStore {
       if (cloud?.state && cloud.state.business && Array.isArray(cloud.state.journalEntries)) {
         const activeUid = this.authSession?.userId || this.engine.state.currentUserId;
         this.engine.state = cloud.state;
+        const needsCleanMigration = (this.engine.state.schemaVersion || 1) < 4;
+        if (needsCleanMigration) {
+          this.engine.clearDatabaseKeepSettings({ preserveOpeningFinance: !this.engine.state.isDemo });
+        }
         // Ensure active Supabase user exists in restored state
         const sbSession = supabaseAdapter.getStoredSession();
         if (sbSession?.user) {
@@ -126,6 +137,9 @@ class AppStore {
           this.engine.state.currentUserId = activeUid;
         }
         this._persist(this.engine.state);
+        if (needsCleanMigration) {
+          await supabaseAdapter.pushCloudState(this.engine.state);
+        }
         this.cloudSyncStatus = 'synced';
         this.lastCloudSyncAt = cloud.updatedAt || new Date().toISOString();
         if (!silent) this._emit();
@@ -279,6 +293,13 @@ class AppStore {
       this.authSession = { userId: this.engine.state.currentUserId, mode: 'local', loggedInAt: new Date().toISOString() };
       this._saveAuthSession(this.authSession);
     }
+    this._emit();
+  }
+
+  clearDatabaseKeepSettings({ preserveOpeningFinance = false } = {}) {
+    this.engine.clearDatabaseKeepSettings({ preserveOpeningFinance });
+    this._persist(this.engine.state);
+    this._scheduleCloudPush(this.engine.state);
     this._emit();
   }
 

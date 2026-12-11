@@ -2,7 +2,7 @@ import { describe, it } from 'node:test';
 import assert from 'node:assert/strict';
 
 import { createEmptyState, IStockEngine } from '../src/services/engine.js';
-import { createDemoState } from '../src/services/demoSeed.js';
+import { createCleanSettingsState, createDemoState } from '../src/services/demoSeed.js';
 import { buildWhatsAppUrl, formatIDRInput, normalizeWhatsAppPhone } from '../src/utils/format.js';
 import { buildJpegPdfBytes, buildPaymentReceiptData, formatReceiptWhatsAppText } from '../src/components/receipt.js';
 import { generateFullReportPDF } from '../src/components/reportPdf.js';
@@ -718,5 +718,43 @@ describe('iStock Acceptance Criteria & Double-Entry Reconciliation', () => {
     // Delete 1 order cleanly
     engine.deleteResellerOrder(poBatch[1].id);
     assert.equal(engine.state.resellerOrders.length, 3);
+  });
+
+  it('12. clearDatabaseKeepSettings empties all transactional tables while preserving all Settings & balanced Rp0 sheet', () => {
+    const clean = createCleanSettingsState('2026-12-12');
+    const engine = new IStockEngine(clean);
+
+    // All operational / transactional tables must be empty
+    assert.equal(engine.state.isDemo, false);
+    assert.equal(engine.state.schemaVersion, 4);
+    assert.equal(engine.state.inventoryUnits.length, 0);
+    assert.equal(engine.state.stockMovements.length, 0);
+    assert.equal(engine.state.sales.length, 0);
+    assert.equal(engine.state.barters.length, 0);
+    assert.equal(engine.state.resellerOrders.length, 0);
+    assert.equal(engine.state.payments.length, 0);
+    assert.equal(engine.state.settlements.length, 0);
+    assert.equal(engine.state.expenses.length, 0);
+    assert.equal(engine.state.transfers.length, 0);
+    assert.equal(engine.state.stockOpnames.length, 0);
+    assert.equal(engine.state.journalEntries.length, 0);
+    assert.equal(engine.state.auditLogs.length, 0);
+
+    // All Settings must be preserved
+    assert.ok(engine.state.stores.length >= 2);
+    assert.ok(engine.state.productModels.length >= 5);
+    assert.ok(engine.state.iphoneColors.length >= 5);
+    assert.ok(engine.state.paymentMethods.length >= 3);
+    assert.ok(engine.state.platforms.length >= 3);
+    assert.ok(engine.state.accounts.length >= 3);
+    assert.ok(engine.state.expenseCategories.length >= 5);
+    assert.ok(engine.state.users.length >= 1);
+    assert.ok(!engine.state.business.name.includes('(Demo)'));
+
+    // Balance sheet must reconcile to exact Rp0
+    const bs = engine.getBalanceSheet('2026-12-31');
+    assert.equal(bs.aset.kasDanRekening, 0);
+    assert.equal(bs.aset.persediaan, 0);
+    assert.equal(bs.selisihNeraca, 0);
   });
 });
