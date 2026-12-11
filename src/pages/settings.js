@@ -1,0 +1,1824 @@
+// Page: Settings — Clean 2-Column Clearday Settings Console (Modal-First CRUD, Zero Inline Form Clutter)
+
+import { getEnvConfig, saveEnvConfig } from '../config/env.js';
+import {
+  downloadTextFile,
+  escapeHTML,
+  formatDateID,
+  formatDateTimeID,
+  formatIDR,
+  formatIDRInput,
+  parseIDR,
+  todayWIB,
+} from '../utils/format.js';
+import { icon } from '../components/icons.js';
+import {
+  activeStatusBadge,
+  closeModal,
+  openConfirmDialog,
+  openModal,
+  openSavePreviewModal,
+  showToast,
+} from '../components/ui.js';
+import { appStore } from '../services/store.js';
+import { supabaseAdapter } from '../services/supabaseAdapter.js';
+
+const SETTINGS_GROUPS = [
+  {
+    label: 'Umum & Keuangan',
+    items: [
+      { id: 'business', label: 'Identitas Bisnis', icon: 'store' },
+      { id: 'opening', label: 'Keuangan Awal', icon: 'wallet' },
+    ],
+  },
+  {
+    label: 'Master Data',
+    items: [
+      { id: 'stores', label: 'Cabang Toko', icon: 'layers' },
+      { id: 'products', label: 'Model & Warna', icon: 'smartphone' },
+      { id: 'dropdowns', label: 'PJ, Tipper & Supplier', icon: 'truck' },
+      { id: 'platforms', label: 'Platform H+1 & Metode', icon: 'clock' },
+      { id: 'accounts', label: 'Kas & Rekening', icon: 'arrowsLR' },
+      { id: 'categories', label: 'Kategori Biaya', icon: 'receipt' },
+    ],
+  },
+  {
+    label: 'Akses & Sistem',
+    items: [
+      { id: 'users', label: 'Pengguna & Akses', icon: 'user' },
+      { id: 'backup', label: 'Backup & Supabase', icon: 'shield' },
+    ],
+  },
+];
+
+const ALL_TAB_IDS = new Set(SETTINGS_GROUPS.flatMap((g) => g.items.map((i) => i.id)));
+
+const ACC_TYPE_LABEL = {
+  cash: 'Kas Toko',
+  bank: 'Rekening Bank',
+  main_bank: 'Rekening Utama',
+  ewallet: 'E-Wallet',
+  other: 'Lainnya',
+};
+
+export function renderSettingsPage(container, ctx) {
+  const { engine, subPage = 'business', navigate } = ctx;
+  const isOwner = engine.getCurrentUser()?.role === 'owner';
+  const activeTab = ALL_TAB_IDS.has(subPage) ? subPage : 'business';
+
+  if (!isOwner) {
+    container.innerHTML = `<div class="alert alert-warning">${icon('shield', 18)}<div>Pengaturan sistem &amp; master data hanya dapat diakses oleh peran <strong>Master / Owner</strong>.</div></div>`;
+    return;
+  }
+
+  container.innerHTML = `
+    <div class="settings-shell">
+      <nav class="settings-nav" aria-label="Kategori Pengaturan">
+        ${SETTINGS_GROUPS.map(
+          (g) => `
+            <div class="settings-nav-group">
+              <div class="settings-nav-group-label">${escapeHTML(g.label)}</div>
+              ${g.items
+                .map(
+                  (t) => `<button type="button" class="settings-nav-item ${activeTab === t.id ? 'active' : ''}" data-set-tab="${t.id}">
+                    ${icon(t.icon, 15)} <span>${escapeHTML(t.label)}</span>
+                  </button>`
+                )
+                .join('')}
+            </div>
+          `
+        ).join('')}
+      </nav>
+      <div class="settings-panel" id="settings-body"></div>
+    </div>
+  `;
+
+  container.querySelectorAll('[data-set-tab]').forEach((btn) => {
+    btn.addEventListener('click', () => navigate('settings', btn.dataset.setTab));
+  });
+
+  const body = container.querySelector('#settings-body');
+  switch (activeTab) {
+    case 'opening':
+      renderOpeningFinanceTab(body, engine);
+      break;
+    case 'stores':
+      renderStoresTab(body, engine);
+      break;
+    case 'products':
+      renderProductsTab(body, engine);
+      break;
+    case 'dropdowns':
+      renderDropdownsTab(body, engine);
+      break;
+    case 'platforms':
+      renderPlatformsTab(body, engine);
+      break;
+    case 'accounts':
+      renderAccountsSettingsTab(body, engine);
+      break;
+    case 'categories':
+      renderCategoriesTab(body, engine);
+      break;
+    case 'users':
+      renderUsersTab(body, engine);
+      break;
+    case 'backup':
+      renderBackupAuditTab(body, engine);
+      break;
+    default:
+      renderBusinessTab(body, engine);
+      break;
+  }
+}
+
+/* =========================================================================
+   1. IDENTITAS BISNIS
+   ========================================================================= */
+function renderBusinessTab(container, engine) {
+  const b = engine.state.business;
+  container.innerHTML = `
+    <div class="card">
+      <div class="card-header">
+        <div>
+          <div class="card-title">Identitas Bisnis &amp; Kebijakan Kas</div>
+          <div class="card-desc">Informasi toko yang tampil pada kuitansi PDF pembayaran dan laporan resmi.</div>
+        </div>
+      </div>
+      <div class="card-body">
+        <form id="biz-form" class="form-grid">
+          <div class="form-field">
+            <label>Nama Bisnis / Toko <span class="req">*</span></label>
+            <input class="input" name="name" value="${escapeHTML(b.name)}" required />
+          </div>
+          <div class="form-field">
+            <label>Kontak / Telepon</label>
+            <input class="input" name="contact" value="${escapeHTML(b.contact || '')}" placeholder="08xx-xxxx-xxxx" />
+          </div>
+          <div class="form-field full">
+            <label>Alamat Kantor / Pusat</label>
+            <input class="input" name="address" value="${escapeHTML(b.address || '')}" placeholder="Alamat lengkap toko pusat" />
+          </div>
+          <div class="form-field full">
+            <label class="checkbox-card" style="background:var(--surface-subtle);border-color:var(--border);">
+              <input type="checkbox" name="allowNegativeCash" ${b.allowNegativeCash ? 'checked' : ''} />
+              <span>Izinkan saldo kas/rekening bernilai negatif (overdraft) — biarkan nonaktif untuk kontrol kas ketat.</span>
+            </label>
+          </div>
+          <div class="form-field full" style="align-items:flex-end;">
+            <button type="submit" class="btn btn-primary">${icon('checkCircle', 15)} Simpan Identitas Bisnis</button>
+          </div>
+        </form>
+      </div>
+    </div>
+  `;
+
+  container.querySelector('#biz-form')?.addEventListener('submit', (e) => {
+    e.preventDefault();
+    const fd = new FormData(e.target);
+    try {
+      engine.updateBusiness({
+        name: fd.get('name'),
+        contact: fd.get('contact'),
+        address: fd.get('address'),
+        allowNegativeCash: fd.get('allowNegativeCash') === 'on',
+      });
+      showToast('Identitas bisnis berhasil diperbarui');
+    } catch (err) {
+      showToast(err.message, 'error');
+    }
+  });
+}
+
+/* =========================================================================
+   2. KEUANGAN AWAL SEBELUM SISTEM
+   ========================================================================= */
+function renderOpeningFinanceTab(container, engine) {
+  const accounts = engine.state.accounts.filter((a) => a.isActive);
+  const saved = engine.state.openingFinance || {};
+  const cutoffDate = saved.cutoffDate || engine.state.createdAt || todayWIB();
+
+  container.innerHTML = `
+    <div class="card">
+      <div class="card-header">
+        <div>
+          <div class="card-title">Keuangan Awal Sebelum Memakai Sistem</div>
+          <div class="card-desc">Masukkan saldo kas, bank, e-wallet, persediaan, piutang &amp; utang awal. Selisih bersih dicatat otomatis sebagai Modal Awal (Neraca Rp0).</div>
+        </div>
+      </div>
+      <div class="card-body">
+        <form id="opening-finance-form">
+          <div class="form-section">
+            <div class="form-section-title">${icon('wallet', 15)} 1. Tanggal Cutoff &amp; Saldo Awal Akun Kas / Bank / E-Wallet</div>
+            <div class="form-grid cols-2">
+              <div class="form-field">
+                <label>Tanggal Cutoff Saldo Awal <span class="req">*</span></label>
+                <input class="input" type="date" name="cutoffDate" value="${cutoffDate}" required />
+              </div>
+              <div class="form-field">
+                <label>Catatan Pembukuan Awal</label>
+                <input class="input" name="notes" value="${escapeHTML(saved.notes || '')}" placeholder="Contoh: Saldo penutupan manual sebelum iStock" />
+              </div>
+              ${accounts
+                .map(
+                  (a) => `<div class="form-field">
+                    <label>${escapeHTML(a.name)} <span style="color:var(--muted);font-weight:400;">(${ACC_TYPE_LABEL[a.type] || a.type})</span></label>
+                    <input class="input num" name="acc_${a.id}" inputmode="numeric" value="${formatIDRInput(a.openingBalance || 0)}" />
+                  </div>`
+                )
+                .join('')}
+            </div>
+          </div>
+
+          <div class="form-section">
+            <div class="form-section-title">${icon('barChart', 15)} 2. Aset &amp; Kewajiban Awal Lainnya (Opsional)</div>
+            <div class="form-grid cols-3">
+              <div class="form-field">
+                <label>Nilai Persediaan Awal Tambahan (IDR)</label>
+                <input class="input num" name="openingInventoryValue" inputmode="numeric" value="${formatIDRInput(saved.openingInventoryValue || 0)}" />
+              </div>
+              <div class="form-field">
+                <label>Piutang Pelanggan Awal (IDR)</label>
+                <input class="input num" name="openingReceivable" inputmode="numeric" value="${formatIDRInput(saved.openingReceivable || 0)}" />
+              </div>
+              <div class="form-field">
+                <label>Utang Usaha / Supplier Awal (IDR)</label>
+                <input class="input num" name="openingPayable" inputmode="numeric" value="${formatIDRInput(saved.openingPayable || 0)}" />
+              </div>
+            </div>
+          </div>
+
+          <div style="display:flex;justify-content:flex-end;">
+            <button type="submit" class="btn btn-primary">${icon('eye', 15)} Pratinjau &amp; Simpan Keuangan Awal</button>
+          </div>
+        </form>
+      </div>
+    </div>
+  `;
+
+  container.querySelector('#opening-finance-form')?.addEventListener('submit', (e) => {
+    e.preventDefault();
+    const fd = new FormData(e.target);
+    const accBalances = accounts.map((a) => ({
+      accountId: a.id,
+      name: a.name,
+      amount: parseIDR(fd.get(`acc_${a.id}`)),
+    }));
+    const invVal = parseIDR(fd.get('openingInventoryValue'));
+    const recVal = parseIDR(fd.get('openingReceivable'));
+    const payVal = parseIDR(fd.get('openingPayable'));
+    const totalCash = accBalances.reduce((s, x) => s + x.amount, 0);
+    const netModal = totalCash + invVal + recVal - payVal;
+
+    openSavePreviewModal({
+      title: 'Pratinjau Keuangan Awal',
+      rows: [
+        { label: 'Tanggal Cutoff', value: formatDateID(fd.get('cutoffDate')) },
+        ...accBalances.map((x) => ({ label: `Saldo Awal ${x.name}`, value: formatIDR(x.amount), num: true })),
+        { label: 'Persediaan Awal Tambahan', value: formatIDR(invVal), num: true },
+        { label: 'Piutang Awal', value: formatIDR(recVal), num: true },
+        { label: 'Utang Usaha Awal', value: formatIDR(payVal), num: true },
+        { label: 'Total Modal Awal Bersih', value: formatIDR(netModal), num: true, highlight: true },
+      ],
+      onConfirm: () => {
+        try {
+          engine.saveOpeningFinances({
+            cutoffDate: fd.get('cutoffDate'),
+            accountBalances: accBalances.map(({ accountId, amount }) => ({ accountId, amount })),
+            openingInventoryValue: invVal,
+            openingReceivable: recVal,
+            openingPayable: payVal,
+            notes: fd.get('notes'),
+          });
+          showToast('Keuangan awal berhasil disimpan dan langsung masuk ke Laporan Keuangan');
+        } catch (err) {
+          showToast(err.message, 'error');
+        }
+      },
+    });
+  });
+}
+
+/* =========================================================================
+   3. CABANG TOKO (Modal-First CRUD)
+   ========================================================================= */
+function renderStoresTab(container, engine) {
+  container.innerHTML = `
+    <div class="card">
+      <div class="card-header">
+        <div>
+          <div class="card-title">Daftar Cabang Toko (${engine.state.stores.length})</div>
+          <div class="card-desc">Kelola lokasi cabang penyimpanan stok dan penjualan.</div>
+        </div>
+        <button type="button" class="btn btn-primary btn-sm" id="btn-open-add-store">${icon('plus', 14)} Tambah Cabang</button>
+      </div>
+      <div class="table-wrap">
+        <table>
+          <thead><tr><th>Kode</th><th>Nama Cabang</th><th>Telepon &amp; Alamat</th><th>Status</th><th class="col-actions">Aksi</th></tr></thead>
+          <tbody>
+            ${engine.state.stores
+              .map(
+                (s) => `<tr>
+                  <td class="mono" style="font-weight:700;">${escapeHTML(s.code || '-')}</td>
+                  <td><strong>${escapeHTML(s.name)}</strong></td>
+                  <td>
+                    <div>${escapeHTML(s.address || '-')}</div>
+                    ${s.phone ? `<div style="font-size:11.5px;color:var(--muted);">${escapeHTML(s.phone)}</div>` : ''}
+                  </td>
+                  <td>${activeStatusBadge(s.isActive)}</td>
+                  <td class="col-actions">
+                    <div class="action-group">
+                      <button type="button" class="act-btn act-icon act-edit" data-edit-store="${s.id}" title="Edit Cabang">${icon('edit', 14)}</button>
+                      <button type="button" class="act-btn act-neutral" data-toggle-store="${s.id}">${s.isActive ? 'Nonaktif' : 'Aktif'}</button>
+                    </div>
+                  </td>
+                </tr>`
+              )
+              .join('')}
+          </tbody>
+        </table>
+      </div>
+    </div>
+  `;
+
+  container.querySelector('#btn-open-add-store')?.addEventListener('click', () => {
+    openModal({
+      title: 'Tambah Cabang Toko',
+      size: 'sm',
+      bodyHTML: `
+        <form id="add-store-modal-form" class="form-grid">
+          <div class="form-field full"><label>Nama Cabang <span class="req">*</span></label><input class="input" name="name" placeholder="Contoh: Cabang Surabaya" required /></div>
+          <div class="form-field"><label>Kode Cabang</label><input class="input mono" name="code" placeholder="SBY" maxlength="6" /></div>
+          <div class="form-field"><label>Telepon</label><input class="input" name="phone" placeholder="031-xxxx" /></div>
+          <div class="form-field full"><label>Alamat Lengkap</label><input class="input" name="address" placeholder="Alamat cabang" /></div>
+        </form>
+      `,
+      footerHTML: `<button type="button" class="btn btn-secondary" data-modal-close>Batal</button><button type="submit" form="add-store-modal-form" class="btn btn-primary">${icon('plus', 14)} Simpan Cabang</button>`,
+      onMount: (panel) => {
+        panel.querySelector('#add-store-modal-form')?.addEventListener('submit', (e) => {
+          e.preventDefault();
+          const fd = new FormData(e.target);
+          try {
+            engine.addStore({ name: fd.get('name'), code: fd.get('code'), phone: fd.get('phone'), address: fd.get('address') });
+            closeModal();
+            showToast('Cabang baru berhasil ditambahkan');
+          } catch (err) {
+            showToast(err.message, 'error');
+          }
+        });
+      },
+    });
+  });
+
+  container.querySelectorAll('[data-edit-store]').forEach((btn) => {
+    btn.addEventListener('click', () => {
+      const s = engine.state.stores.find((x) => x.id === btn.dataset.editStore);
+      if (!s) return;
+      openModal({
+        title: `Edit Cabang — ${s.name}`,
+        size: 'sm',
+        bodyHTML: `
+          <form id="edit-store-form" class="form-grid">
+            <div class="form-field full"><label>Nama Cabang *</label><input class="input" name="name" value="${escapeHTML(s.name)}" required /></div>
+            <div class="form-field"><label>Kode</label><input class="input mono" name="code" value="${escapeHTML(s.code || '')}" maxlength="6" /></div>
+            <div class="form-field"><label>Telepon</label><input class="input" name="phone" value="${escapeHTML(s.phone || '')}" /></div>
+            <div class="form-field full"><label>Alamat</label><input class="input" name="address" value="${escapeHTML(s.address || '')}" /></div>
+          </form>
+        `,
+        footerHTML: `<button type="button" class="btn btn-secondary" data-modal-close>Batal</button><button type="submit" form="edit-store-form" class="btn btn-primary">Simpan</button>`,
+        onMount: (panel) => {
+          panel.querySelector('#edit-store-form')?.addEventListener('submit', (ev) => {
+            ev.preventDefault();
+            const fd = new FormData(ev.target);
+            try {
+              engine.updateStore(s.id, { name: fd.get('name'), code: fd.get('code'), phone: fd.get('phone'), address: fd.get('address') });
+              closeModal();
+              showToast('Cabang diperbarui');
+            } catch (err) {
+              showToast(err.message, 'error');
+            }
+          });
+        },
+      });
+    });
+  });
+
+  container.querySelectorAll('[data-toggle-store]').forEach((btn) => {
+    btn.addEventListener('click', () => {
+      const s = engine.state.stores.find((x) => x.id === btn.dataset.toggleStore);
+      if (s) engine.updateStore(s.id, { isActive: !s.isActive });
+    });
+  });
+}
+
+/* =========================================================================
+   4. MODEL & WARNA IPHONE (Modal-First CRUD)
+   ========================================================================= */
+function renderProductsTab(container, engine) {
+  const colors = engine.state.iphoneColors || [];
+  container.innerHTML = `
+    <div class="grid-2">
+      <div class="card">
+        <div class="card-header">
+          <div>
+            <div class="card-title">Master Model iPhone (${engine.state.productModels.length})</div>
+            <div class="card-desc">Pilihan otomatis di dropdown Model iPhone.</div>
+          </div>
+          <button type="button" class="btn btn-primary btn-sm" id="btn-open-add-model">${icon('plus', 14)} Model</button>
+        </div>
+        <div class="table-wrap">
+          <table>
+            <thead><tr><th>Nama Model</th><th>Status</th><th class="col-actions">Aksi</th></tr></thead>
+            <tbody>
+              ${engine.state.productModels
+                .map(
+                  (m) => `<tr>
+                    <td><strong>${escapeHTML(m.name)}</strong></td>
+                    <td>${activeStatusBadge(m.isActive)}</td>
+                    <td class="col-actions">
+                      <div class="action-group">
+                        <button type="button" class="act-btn act-icon act-edit" data-edit-model="${m.id}" title="Edit Model">${icon('edit', 14)}</button>
+                        <button type="button" class="act-btn act-neutral" data-toggle-model="${m.id}">${m.isActive ? 'Nonaktif' : 'Aktif'}</button>
+                        <button type="button" class="act-btn act-icon act-danger" data-del-model="${m.id}" title="Hapus Model">${icon('trash', 14)}</button>
+                      </div>
+                    </td>
+                  </tr>`
+                )
+                .join('')}
+            </tbody>
+          </table>
+        </div>
+      </div>
+
+      <div class="card">
+        <div class="card-header">
+          <div>
+            <div class="card-title">Master Warna iPhone (${colors.length})</div>
+            <div class="card-desc">Pilihan warna + swatch di seluruh combobox.</div>
+          </div>
+          <button type="button" class="btn btn-primary btn-sm" id="btn-open-add-color">${icon('plus', 14)} Warna</button>
+        </div>
+        <div class="table-wrap">
+          <table>
+            <thead><tr><th>Warna</th><th>Status</th><th class="col-actions">Aksi</th></tr></thead>
+            <tbody>
+              ${colors
+                .map(
+                  (c) => `<tr>
+                    <td>
+                      <span style="display:inline-flex;align-items:center;gap:8px;font-weight:600;">
+                        <span class="combobox-swatch" style="background:${escapeHTML(c.hex || '#64748B')};width:14px;height:14px;"></span>
+                        ${escapeHTML(c.name)}
+                      </span>
+                    </td>
+                    <td>${activeStatusBadge(c.isActive)}</td>
+                    <td class="col-actions">
+                      <div class="action-group">
+                        <button type="button" class="act-btn act-icon act-edit" data-edit-color="${c.id}" title="Edit Warna">${icon('edit', 14)}</button>
+                        <button type="button" class="act-btn act-neutral" data-toggle-color="${c.id}">${c.isActive ? 'Nonaktif' : 'Aktif'}</button>
+                        <button type="button" class="act-btn act-icon act-danger" data-del-color="${c.id}" title="Hapus Warna">${icon('trash', 14)}</button>
+                      </div>
+                    </td>
+                  </tr>`
+                )
+                .join('')}
+            </tbody>
+          </table>
+        </div>
+      </div>
+    </div>
+  `;
+
+  container.querySelector('#btn-open-add-model')?.addEventListener('click', () => {
+    openModal({
+      title: 'Tambah Master Model iPhone',
+      size: 'sm',
+      bodyHTML: `<form id="add-mdl-form"><div class="form-field"><label>Nama Model <span class="req">*</span></label><input class="input" name="name" placeholder="Contoh: iPhone 16e / iPhone 17 Pro" required /></div></form>`,
+      footerHTML: `<button type="button" class="btn btn-secondary" data-modal-close>Batal</button><button type="submit" form="add-mdl-form" class="btn btn-primary">Simpan Model</button>`,
+      onMount: (panel) => {
+        panel.querySelector('#add-mdl-form')?.addEventListener('submit', (e) => {
+          e.preventDefault();
+          try {
+            engine.addProductModel({ name: new FormData(e.target).get('name') });
+            closeModal();
+            showToast('Model iPhone ditambahkan');
+          } catch (err) {
+            showToast(err.message, 'error');
+          }
+        });
+      },
+    });
+  });
+
+  container.querySelector('#btn-open-add-color')?.addEventListener('click', () => {
+    openModal({
+      title: 'Tambah Master Warna iPhone',
+      size: 'sm',
+      bodyHTML: `
+        <form id="add-clr-form" class="form-grid">
+          <div class="form-field full"><label>Nama Warna <span class="req">*</span></label><input class="input" name="name" placeholder="Contoh: Desert Titanium / Ultramarine" required /></div>
+          <div class="form-field full"><label>Warna Swatch</label><input type="color" name="hex" value="#1257E3" style="width:64px;height:40px;border:1px solid var(--border-strong);border-radius:8px;padding:2px;cursor:pointer;" /></div>
+        </form>
+      `,
+      footerHTML: `<button type="button" class="btn btn-secondary" data-modal-close>Batal</button><button type="submit" form="add-clr-form" class="btn btn-primary">Simpan Warna</button>`,
+      onMount: (panel) => {
+        panel.querySelector('#add-clr-form')?.addEventListener('submit', (e) => {
+          e.preventDefault();
+          const fd = new FormData(e.target);
+          try {
+            engine.addIphoneColor({ name: fd.get('name'), hex: fd.get('hex') });
+            closeModal();
+            showToast('Warna iPhone ditambahkan');
+          } catch (err) {
+            showToast(err.message, 'error');
+          }
+        });
+      },
+    });
+  });
+
+  container.querySelectorAll('[data-edit-color]').forEach((btn) => {
+    btn.addEventListener('click', () => {
+      const c = (engine.state.iphoneColors || []).find((x) => x.id === btn.dataset.editColor);
+      if (!c) return;
+      openModal({
+        title: 'Edit Warna iPhone',
+        size: 'sm',
+        bodyHTML: `
+          <form id="edit-clr-form" class="form-grid">
+            <div class="form-field full"><label>Nama Warna *</label><input class="input" name="name" value="${escapeHTML(c.name)}" required /></div>
+            <div class="form-field full"><label>Kode Warna Swatch</label><input type="color" name="hex" value="${escapeHTML(c.hex || '#64748B')}" style="width:64px;height:40px;border:1px solid var(--border-strong);border-radius:8px;padding:2px;" /></div>
+          </form>
+        `,
+        footerHTML: `<button type="button" class="btn btn-secondary" data-modal-close>Batal</button><button type="submit" form="edit-clr-form" class="btn btn-primary">Simpan</button>`,
+        onMount: (panel) => {
+          panel.querySelector('#edit-clr-form')?.addEventListener('submit', (ev) => {
+            ev.preventDefault();
+            const fd = new FormData(ev.target);
+            try {
+              engine.updateIphoneColor(c.id, { name: fd.get('name'), hex: fd.get('hex') });
+              closeModal();
+              showToast('Warna diperbarui');
+            } catch (err) {
+              showToast(err.message, 'error');
+            }
+          });
+        },
+      });
+    });
+  });
+  container.querySelectorAll('[data-toggle-color]').forEach((btn) => {
+    btn.addEventListener('click', () => {
+      const c = (engine.state.iphoneColors || []).find((x) => x.id === btn.dataset.toggleColor);
+      if (c) engine.updateIphoneColor(c.id, { isActive: !c.isActive });
+    });
+  });
+  container.querySelectorAll('[data-del-color]').forEach((btn) => {
+    btn.addEventListener('click', () => {
+      const c = (engine.state.iphoneColors || []).find((x) => x.id === btn.dataset.delColor);
+      openConfirmDialog({
+        title: `Hapus Warna ${c?.name || ''}?`,
+        message: 'Warna akan dihapus dari pilihan master.',
+        confirmLabel: 'Hapus',
+        danger: true,
+        onConfirm: () => {
+          engine.deleteIphoneColor(c.id);
+          showToast('Warna dihapus');
+        },
+      });
+    });
+  });
+
+  container.querySelectorAll('[data-edit-model]').forEach((btn) => {
+    btn.addEventListener('click', () => {
+      const m = engine.state.productModels.find((x) => x.id === btn.dataset.editModel);
+      if (!m) return;
+      openModal({
+        title: 'Edit Model iPhone',
+        size: 'sm',
+        bodyHTML: `<form id="edit-mdl-form"><div class="form-field"><label>Nama Model *</label><input class="input" name="name" value="${escapeHTML(m.name)}" required /></div></form>`,
+        footerHTML: `<button type="button" class="btn btn-secondary" data-modal-close>Batal</button><button type="submit" form="edit-mdl-form" class="btn btn-primary">Simpan</button>`,
+        onMount: (panel) => {
+          panel.querySelector('#edit-mdl-form')?.addEventListener('submit', (ev) => {
+            ev.preventDefault();
+            try {
+              engine.updateProductModel(m.id, { name: new FormData(ev.target).get('name') });
+              closeModal();
+              showToast('Model diperbarui');
+            } catch (err) {
+              showToast(err.message, 'error');
+            }
+          });
+        },
+      });
+    });
+  });
+  container.querySelectorAll('[data-toggle-model]').forEach((btn) => {
+    btn.addEventListener('click', () => {
+      const m = engine.state.productModels.find((x) => x.id === btn.dataset.toggleModel);
+      if (m) engine.toggleProductModel(m.id, !m.isActive);
+    });
+  });
+  container.querySelectorAll('[data-del-model]').forEach((btn) => {
+    btn.addEventListener('click', () => {
+      const m = engine.state.productModels.find((x) => x.id === btn.dataset.delModel);
+      openConfirmDialog({
+        title: `Hapus Model ${m?.name || ''}?`,
+        message: 'Model iPhone ini akan dihapus permanen dari master produk.',
+        confirmLabel: 'Ya, Hapus',
+        danger: true,
+        onConfirm: () => {
+          try {
+            engine.deleteProductModel(btn.dataset.delModel);
+            showToast('Model iPhone berhasil dihapus');
+          } catch (err) {
+            showToast(err.message, 'error');
+          }
+        },
+      });
+    });
+  });
+}
+
+/* =========================================================================
+   5. PLATFORM H+1 & METODE PEMBAYARAN (Modal-First CRUD)
+   ========================================================================= */
+function renderPlatformsTab(container, engine) {
+  const pltName = (id) => engine.state.platforms.find((p) => p.id === id)?.name || '-';
+  const pmName = (id) => engine.state.paymentMethods.find((m) => m.id === id)?.name || '-';
+
+  container.innerHTML = `
+    <div class="grid-2" style="margin-bottom:16px;">
+      <div class="card">
+        <div class="card-header">
+          <div>
+            <div class="card-title">Platform &amp; Aturan Cair H+1 (${engine.state.platforms.length})</div>
+            <div class="card-desc">Atur platform seperti Akulaku, Shopee, Tokopedia yang cair H+1 atau langsung.</div>
+          </div>
+          <button type="button" class="btn btn-primary btn-sm" id="btn-open-add-plt">${icon('plus', 14)} Platform</button>
+        </div>
+        <div class="table-wrap">
+          <table>
+            <thead><tr><th>Platform</th><th>Pencairan</th><th>Status</th><th class="col-actions">Aksi</th></tr></thead>
+            <tbody>
+              ${engine.state.platforms
+                .map(
+                  (p) => `<tr>
+                    <td><strong>${escapeHTML(p.name)}</strong></td>
+                    <td><span class="badge ${p.requiresSettlement ? 'badge-warning' : 'badge-success'}">${p.requiresSettlement ? `Pending H+${p.settlementDays}` : 'Langsung H+0'}</span></td>
+                    <td>${activeStatusBadge(p.isActive)}</td>
+                    <td class="col-actions">
+                      <div class="action-group">
+                        <button type="button" class="act-btn act-icon act-edit" data-edit-plt="${p.id}" title="Edit Platform">${icon('edit', 14)}</button>
+                        <button type="button" class="act-btn act-neutral" data-toggle-plt="${p.id}">${p.isActive ? 'Nonaktif' : 'Aktif'}</button>
+                        <button type="button" class="act-btn act-icon act-danger" data-del-plt="${p.id}" title="Hapus Platform">${icon('trash', 14)}</button>
+                      </div>
+                    </td>
+                  </tr>`
+                )
+                .join('')}
+            </tbody>
+          </table>
+        </div>
+      </div>
+
+      <div class="card">
+        <div class="card-header">
+          <div>
+            <div class="card-title">Metode Pembayaran (${engine.state.paymentMethods.length})</div>
+            <div class="card-desc">Tunai, Transfer, QRIS, PayLater, E-Wallet, dll.</div>
+          </div>
+          <button type="button" class="btn btn-primary btn-sm" id="btn-open-add-pm">${icon('plus', 14)} Metode</button>
+        </div>
+        <div class="table-wrap">
+          <table>
+            <thead><tr><th>Metode</th><th>Status</th><th class="col-actions">Aksi</th></tr></thead>
+            <tbody>
+              ${engine.state.paymentMethods
+                .map(
+                  (m) => `<tr>
+                    <td><strong>${escapeHTML(m.name)}</strong></td>
+                    <td>${activeStatusBadge(m.isActive)}</td>
+                    <td class="col-actions">
+                      <div class="action-group">
+                        <button type="button" class="act-btn act-icon act-edit" data-edit-pm="${m.id}" title="Edit Metode">${icon('edit', 14)}</button>
+                        <button type="button" class="act-btn act-neutral" data-toggle-pm="${m.id}">${m.isActive ? 'Nonaktif' : 'Aktif'}</button>
+                        <button type="button" class="act-btn act-icon act-danger" data-del-pm="${m.id}" title="Hapus Metode">${icon('trash', 14)}</button>
+                      </div>
+                    </td>
+                  </tr>`
+                )
+                .join('')}
+            </tbody>
+          </table>
+        </div>
+      </div>
+    </div>
+
+    <div class="card">
+      <div class="card-header">
+        <div>
+          <div class="card-title">Aturan Kombinasi Pencairan (${engine.state.settlementRules.length})</div>
+          <div class="card-desc">Override khusus bila kombinasi Platform × Metode tertentu cair H+1 atau langsung.</div>
+        </div>
+        <button type="button" class="btn btn-secondary btn-sm" id="btn-open-add-rule">${icon('plus', 14)} Tambah Aturan</button>
+      </div>
+      <div class="table-wrap">
+        <table>
+          <thead><tr><th>Platform</th><th>Metode Pembayaran</th><th>Kebijakan Cair</th><th class="col-actions">Aksi</th></tr></thead>
+          <tbody>
+            ${engine.state.settlementRules
+              .map(
+                (r) => `<tr>
+                  <td><strong>${escapeHTML(pltName(r.platformId))}</strong></td>
+                  <td>${escapeHTML(pmName(r.paymentMethodId))}</td>
+                  <td><span class="badge ${r.requiresSettlement ? 'badge-warning' : 'badge-success'}">${r.requiresSettlement ? `Pending (Estimasi H+${r.settlementDays})` : 'Langsung Cair (H+0)'}</span></td>
+                  <td class="col-actions"><div class="action-group"><button type="button" class="act-btn act-icon act-danger" data-del-rule="${r.id}" title="Hapus Aturan">${icon('trash', 14)}</button></div></td>
+                </tr>`
+              )
+              .join('') || '<tr><td colspan="4" style="color:var(--muted);text-align:center;padding:20px;">Belum ada aturan kombinasi khusus.</td></tr>'}
+          </tbody>
+        </table>
+      </div>
+    </div>
+  `;
+
+  container.querySelector('#btn-open-add-plt')?.addEventListener('click', () => {
+    openModal({
+      title: 'Tambah Platform & Aturan Pencairan',
+      size: 'sm',
+      bodyHTML: `
+        <form id="add-plt-modal" class="form-grid">
+          <div class="form-field full"><label>Nama Platform <span class="req">*</span></label><input class="input" name="name" placeholder="Contoh: Akulaku / Kredivo / Blibli" required /></div>
+          <div class="form-field full"><label>Estimasi Cair (Hari, misal 1 untuk H+1)</label><input class="input" type="number" min="0" name="settlementDays" value="1" /></div>
+          <div class="form-field full">
+            <label class="checkbox-card"><input type="checkbox" name="requiresSettlement" checked /> <span>Dana tertahan dulu (Pending H+1 / otomatis cair)</span></label>
+          </div>
+        </form>
+      `,
+      footerHTML: `<button type="button" class="btn btn-secondary" data-modal-close>Batal</button><button type="submit" form="add-plt-modal" class="btn btn-primary">Simpan Platform</button>`,
+      onMount: (panel) => {
+        panel.querySelector('#add-plt-modal')?.addEventListener('submit', (e) => {
+          e.preventDefault();
+          const fd = new FormData(e.target);
+          try {
+            engine.addPlatform({
+              name: fd.get('name'),
+              requiresSettlement: fd.get('requiresSettlement') === 'on',
+              settlementDays: Number(fd.get('settlementDays') || 0),
+            });
+            closeModal();
+            showToast('Platform baru ditambahkan');
+          } catch (err) {
+            showToast(err.message, 'error');
+          }
+        });
+      },
+    });
+  });
+
+  container.querySelector('#btn-open-add-pm')?.addEventListener('click', () => {
+    openModal({
+      title: 'Tambah Metode Pembayaran',
+      size: 'sm',
+      bodyHTML: `<form id="add-pm-modal"><div class="form-field"><label>Nama Metode <span class="req">*</span></label><input class="input" name="name" placeholder="Contoh: Akulaku / GoPay / DANA / Kredivo" required /></div></form>`,
+      footerHTML: `<button type="button" class="btn btn-secondary" data-modal-close>Batal</button><button type="submit" form="add-pm-modal" class="btn btn-primary">Simpan Metode</button>`,
+      onMount: (panel) => {
+        panel.querySelector('#add-pm-modal')?.addEventListener('submit', (e) => {
+          e.preventDefault();
+          try {
+            engine.addPaymentMethod({ name: new FormData(e.target).get('name') });
+            closeModal();
+            showToast('Metode pembayaran ditambahkan');
+          } catch (err) {
+            showToast(err.message, 'error');
+          }
+        });
+      },
+    });
+  });
+
+  container.querySelector('#btn-open-add-rule')?.addEventListener('click', () => {
+    openModal({
+      title: 'Tambah Aturan Kombinasi Pencairan',
+      size: 'sm',
+      bodyHTML: `
+        <form id="add-rule-modal" class="form-grid">
+          <div class="form-field full">
+            <label>Platform</label>
+            <select class="input" name="platformId">${engine.state.platforms.map((p) => `<option value="${p.id}">${escapeHTML(p.name)}</option>`).join('')}</select>
+          </div>
+          <div class="form-field full">
+            <label>Metode Pembayaran</label>
+            <select class="input" name="paymentMethodId">${engine.state.paymentMethods.map((m) => `<option value="${m.id}">${escapeHTML(m.name)}</option>`).join('')}</select>
+          </div>
+          <div class="form-field">
+            <label>Status Pencairan</label>
+            <select class="input" name="requiresSettlement"><option value="1">Pending (H+N)</option><option value="0">Langsung (H+0)</option></select>
+          </div>
+          <div class="form-field">
+            <label>Estimasi Hari (H+)</label>
+            <input class="input" type="number" min="0" name="settlementDays" value="1" />
+          </div>
+        </form>
+      `,
+      footerHTML: `<button type="button" class="btn btn-secondary" data-modal-close>Batal</button><button type="submit" form="add-rule-modal" class="btn btn-primary">Simpan Aturan</button>`,
+      onMount: (panel) => {
+        panel.querySelector('#add-rule-modal')?.addEventListener('submit', (e) => {
+          e.preventDefault();
+          const fd = new FormData(e.target);
+          engine.setSettlementRule({
+            platformId: fd.get('platformId'),
+            paymentMethodId: fd.get('paymentMethodId'),
+            requiresSettlement: fd.get('requiresSettlement') === '1',
+            settlementDays: Number(fd.get('settlementDays') || 0),
+          });
+          closeModal();
+          showToast('Aturan pencairan disimpan');
+        });
+      },
+    });
+  });
+
+  container.querySelectorAll('[data-edit-plt]').forEach((btn) => {
+    btn.addEventListener('click', () => {
+      const p = engine.state.platforms.find((x) => x.id === btn.dataset.editPlt);
+      if (!p) return;
+      openModal({
+        title: `Edit Platform — ${p.name}`,
+        size: 'sm',
+        bodyHTML: `
+          <form id="edit-plt-form" class="form-grid">
+            <div class="form-field full"><label>Nama Platform *</label><input class="input" name="name" value="${escapeHTML(p.name)}" required /></div>
+            <div class="form-field full"><label>Estimasi Cair (Hari)</label><input class="input" type="number" min="0" name="settlementDays" value="${p.settlementDays || 0}" /></div>
+            <div class="form-field full"><label class="checkbox-card"><input type="checkbox" name="requiresSettlement" ${p.requiresSettlement ? 'checked' : ''} /> <span>Memerlukan pencairan (Pending H+N)</span></label></div>
+          </form>
+        `,
+        footerHTML: `<button type="button" class="btn btn-secondary" data-modal-close>Batal</button><button type="submit" form="edit-plt-form" class="btn btn-primary">Simpan</button>`,
+        onMount: (panel) => {
+          panel.querySelector('#edit-plt-form')?.addEventListener('submit', (ev) => {
+            ev.preventDefault();
+            const fd = new FormData(ev.target);
+            engine.updatePlatform(p.id, {
+              name: fd.get('name'),
+              requiresSettlement: fd.get('requiresSettlement') === 'on',
+              settlementDays: Number(fd.get('settlementDays') || 0),
+            });
+            closeModal();
+            showToast('Platform diperbarui');
+          });
+        },
+      });
+    });
+  });
+  container.querySelectorAll('[data-toggle-plt]').forEach((btn) => {
+    btn.addEventListener('click', () => {
+      const p = engine.state.platforms.find((x) => x.id === btn.dataset.togglePlt);
+      if (p) engine.updatePlatform(p.id, { isActive: !p.isActive });
+    });
+  });
+  container.querySelectorAll('[data-del-plt]').forEach((btn) => {
+    btn.addEventListener('click', () => {
+      const p = engine.state.platforms.find((x) => x.id === btn.dataset.delPlt);
+      openConfirmDialog({
+        title: `Hapus Platform ${p?.name || ''}?`,
+        message: 'Platform ini akan dihapus permanen dari master platform.',
+        confirmLabel: 'Ya, Hapus',
+        danger: true,
+        onConfirm: () => {
+          try {
+            engine.deletePlatform(btn.dataset.delPlt);
+            showToast('Platform berhasil dihapus');
+          } catch (err) {
+            showToast(err.message, 'error');
+          }
+        },
+      });
+    });
+  });
+
+  container.querySelectorAll('[data-edit-pm]').forEach((btn) => {
+    btn.addEventListener('click', () => {
+      const m = engine.state.paymentMethods.find((x) => x.id === btn.dataset.editPm);
+      if (!m) return;
+      openModal({
+        title: 'Edit Metode Pembayaran',
+        size: 'sm',
+        bodyHTML: `<form id="edit-pm-form"><div class="form-field"><label>Nama Metode *</label><input class="input" name="name" value="${escapeHTML(m.name)}" required /></div></form>`,
+        footerHTML: `<button type="button" class="btn btn-secondary" data-modal-close>Batal</button><button type="submit" form="edit-pm-form" class="btn btn-primary">Simpan</button>`,
+        onMount: (panel) => {
+          panel.querySelector('#edit-pm-form')?.addEventListener('submit', (ev) => {
+            ev.preventDefault();
+            try {
+              engine.updatePaymentMethod(m.id, { name: new FormData(ev.target).get('name') });
+              closeModal();
+              showToast('Metode pembayaran diperbarui');
+            } catch (err) {
+              showToast(err.message, 'error');
+            }
+          });
+        },
+      });
+    });
+  });
+  container.querySelectorAll('[data-toggle-pm]').forEach((btn) => {
+    btn.addEventListener('click', () => {
+      const m = engine.state.paymentMethods.find((x) => x.id === btn.dataset.togglePm);
+      if (m) engine.togglePaymentMethod(m.id, !m.isActive);
+    });
+  });
+  container.querySelectorAll('[data-del-pm]').forEach((btn) => {
+    btn.addEventListener('click', () => {
+      const m = engine.state.paymentMethods.find((x) => x.id === btn.dataset.delPm);
+      openConfirmDialog({
+        title: `Hapus Metode ${m?.name || ''}?`,
+        message: 'Metode pembayaran ini akan dihapus permanen.',
+        confirmLabel: 'Ya, Hapus',
+        danger: true,
+        onConfirm: () => {
+          try {
+            engine.deletePaymentMethod(btn.dataset.delPm);
+            showToast('Metode pembayaran berhasil dihapus');
+          } catch (err) {
+            showToast(err.message, 'error');
+          }
+        },
+      });
+    });
+  });
+
+  container.querySelectorAll('[data-del-rule]').forEach((btn) => {
+    btn.addEventListener('click', () => {
+      openConfirmDialog({
+        title: 'Hapus Aturan Pencairan?',
+        message: 'Aturan khusus platform × metode pembayaran ini akan dihapus.',
+        confirmLabel: 'Ya, Hapus',
+        danger: true,
+        onConfirm: () => {
+          engine.deleteSettlementRule(btn.dataset.delRule);
+          showToast('Aturan pencairan berhasil dihapus');
+        },
+      });
+    });
+  });
+}
+
+/* =========================================================================
+   6. KAS & REKENING (Modal-First CRUD)
+   ========================================================================= */
+function renderAccountsSettingsTab(container, engine) {
+  const storeName = (id) => (id ? engine.state.stores.find((s) => s.id === id)?.name || '-' : 'Pusat / Semua Cabang');
+  container.innerHTML = `
+    <div class="card">
+      <div class="card-header">
+        <div>
+          <div class="card-title">Daftar Akun Kas, Bank &amp; E-Wallet (${engine.state.accounts.length})</div>
+          <div class="card-desc">Kelola rekening bank, kas toko, dan e-wallet (DANA, OVO, GoPay, ShopeePay).</div>
+        </div>
+        <button type="button" class="btn btn-primary btn-sm" id="btn-open-add-acc">${icon('plus', 14)} Tambah Akun</button>
+      </div>
+      <div class="table-wrap">
+        <table>
+          <thead><tr><th>Nama Akun</th><th>Jenis</th><th>Cabang</th><th class="num">Saldo Saat Ini</th><th>Status</th><th class="col-actions">Aksi</th></tr></thead>
+          <tbody>
+            ${engine.state.accounts
+              .map(
+                (a) => `<tr>
+                  <td><strong>${escapeHTML(a.name)}</strong></td>
+                  <td><span class="badge badge-neutral">${escapeHTML(ACC_TYPE_LABEL[a.type] || a.type)}</span></td>
+                  <td style="font-size:12.5px;color:var(--muted);">${escapeHTML(storeName(a.storeId))}</td>
+                  <td class="num" style="font-weight:700;">${formatIDR(engine.getAccountBalance(a.id))}</td>
+                  <td>${activeStatusBadge(a.isActive)}</td>
+                  <td class="col-actions">
+                    <div class="action-group">
+                      <button type="button" class="act-btn act-icon act-edit" data-edit-acc="${a.id}" title="Edit Akun">${icon('edit', 14)}</button>
+                      <button type="button" class="act-btn act-neutral" data-toggle-acc="${a.id}">${a.isActive ? 'Nonaktif' : 'Aktif'}</button>
+                    </div>
+                  </td>
+                </tr>`
+              )
+              .join('')}
+          </tbody>
+        </table>
+      </div>
+    </div>
+  `;
+
+  container.querySelector('#btn-open-add-acc')?.addEventListener('click', () => {
+    openModal({
+      title: 'Tambah Akun Kas / Rekening / E-Wallet',
+      size: 'sm',
+      bodyHTML: `
+        <form id="add-acc-modal" class="form-grid">
+          <div class="form-field full"><label>Nama Akun <span class="req">*</span></label><input class="input" name="name" placeholder="Contoh: BCA Operasional / DANA Bisnis" required /></div>
+          <div class="form-field">
+            <label>Jenis Akun</label>
+            <select class="input" name="type">
+              <option value="cash">Kas Toko</option>
+              <option value="bank">Rekening Bank</option>
+              <option value="main_bank">Rekening Utama</option>
+              <option value="ewallet">E-Wallet</option>
+              <option value="other">Lainnya</option>
+            </select>
+          </div>
+          <div class="form-field">
+            <label>Cabang Terkait</label>
+            <select class="input" name="storeId">
+              <option value="">Pusat / Semua Cabang</option>
+              ${engine.state.stores.map((s) => `<option value="${s.id}">${escapeHTML(s.name)}</option>`).join('')}
+            </select>
+          </div>
+          <div class="form-field"><label>Saldo Awal (IDR)</label><input class="input num" name="openingBalance" inputmode="numeric" value="0" /></div>
+          <div class="form-field"><label>Tanggal Saldo Awal</label><input class="input" type="date" name="openingDate" value="${todayWIB()}" /></div>
+        </form>
+      `,
+      footerHTML: `<button type="button" class="btn btn-secondary" data-modal-close>Batal</button><button type="submit" form="add-acc-modal" class="btn btn-primary">${icon('plus', 14)} Simpan Akun</button>`,
+      onMount: (panel) => {
+        panel.querySelector('#add-acc-modal')?.addEventListener('submit', (e) => {
+          e.preventDefault();
+          const fd = new FormData(e.target);
+          try {
+            engine.addAccount({
+              name: fd.get('name'),
+              type: fd.get('type'),
+              storeId: fd.get('storeId') || null,
+              openingBalance: parseIDR(fd.get('openingBalance')),
+              openingDate: fd.get('openingDate'),
+            });
+            closeModal();
+            showToast('Akun kas/rekening berhasil ditambahkan');
+          } catch (err) {
+            showToast(err.message, 'error');
+          }
+        });
+      },
+    });
+  });
+
+  container.querySelectorAll('[data-edit-acc]').forEach((btn) => {
+    btn.addEventListener('click', () => {
+      const a = engine.state.accounts.find((x) => x.id === btn.dataset.editAcc);
+      if (!a) return;
+      openModal({
+        title: `Edit Akun — ${a.name}`,
+        size: 'sm',
+        bodyHTML: `
+          <form id="edit-acc-form" class="form-grid">
+            <div class="form-field full"><label>Nama Akun *</label><input class="input" name="name" value="${escapeHTML(a.name)}" required /></div>
+            <div class="form-field full">
+              <label>Jenis Akun</label>
+              <select class="input" name="type">
+                <option value="cash" ${a.type === 'cash' ? 'selected' : ''}>Kas Toko</option>
+                <option value="bank" ${a.type === 'bank' ? 'selected' : ''}>Rekening Bank</option>
+                <option value="main_bank" ${a.type === 'main_bank' ? 'selected' : ''}>Rekening Utama</option>
+                <option value="ewallet" ${a.type === 'ewallet' ? 'selected' : ''}>E-Wallet</option>
+                <option value="other" ${a.type === 'other' ? 'selected' : ''}>Lainnya</option>
+              </select>
+            </div>
+            <div class="form-field full">
+              <label>Cabang Terkait</label>
+              <select class="input" name="storeId">
+                <option value="" ${!a.storeId ? 'selected' : ''}>Pusat / Semua Cabang</option>
+                ${engine.state.stores.map((s) => `<option value="${s.id}" ${a.storeId === s.id ? 'selected' : ''}>${escapeHTML(s.name)}</option>`).join('')}
+              </select>
+            </div>
+          </form>
+        `,
+        footerHTML: `<button type="button" class="btn btn-secondary" data-modal-close>Batal</button><button type="submit" form="edit-acc-form" class="btn btn-primary">Simpan</button>`,
+        onMount: (panel) => {
+          panel.querySelector('#edit-acc-form')?.addEventListener('submit', (ev) => {
+            ev.preventDefault();
+            const fd = new FormData(ev.target);
+            try {
+              engine.updateAccount(a.id, { name: fd.get('name'), type: fd.get('type'), storeId: fd.get('storeId') || null });
+              closeModal();
+              showToast('Akun diperbarui');
+            } catch (err) {
+              showToast(err.message, 'error');
+            }
+          });
+        },
+      });
+    });
+  });
+  container.querySelectorAll('[data-toggle-acc]').forEach((btn) => {
+    btn.addEventListener('click', () => {
+      const a = engine.state.accounts.find((x) => x.id === btn.dataset.toggleAcc);
+      if (a) engine.toggleAccount(a.id, !a.isActive);
+    });
+  });
+}
+
+/* =========================================================================
+   7. KATEGORI PENGELUARAN (Modal-First CRUD)
+   ========================================================================= */
+function renderCategoriesTab(container, engine) {
+  container.innerHTML = `
+    <div class="card">
+      <div class="card-header">
+        <div>
+          <div class="card-title">Kategori Pengeluaran Operasional (${engine.state.expenseCategories.length})</div>
+          <div class="card-desc">Pos biaya untuk klasifikasi pengeluaran pada Laporan Laba Rugi.</div>
+        </div>
+        <button type="button" class="btn btn-primary btn-sm" id="btn-open-add-cat">${icon('plus', 14)} Tambah Kategori</button>
+      </div>
+      <div class="table-wrap">
+        <table>
+          <thead><tr><th>Nama Kategori</th><th>Status</th><th class="col-actions">Aksi</th></tr></thead>
+          <tbody>
+            ${engine.state.expenseCategories
+              .map(
+                (c) => `<tr>
+                  <td><strong>${escapeHTML(c.name)}</strong></td>
+                  <td>${activeStatusBadge(c.isActive)}</td>
+                  <td class="col-actions">
+                    <div class="action-group">
+                      <button type="button" class="act-btn act-icon act-edit" data-edit-cat="${c.id}" title="Edit Kategori">${icon('edit', 14)}</button>
+                      <button type="button" class="act-btn act-neutral" data-toggle-cat="${c.id}">${c.isActive ? 'Nonaktif' : 'Aktif'}</button>
+                      <button type="button" class="act-btn act-icon act-danger" data-del-cat="${c.id}" title="Hapus Kategori">${icon('trash', 14)}</button>
+                    </div>
+                  </td>
+                </tr>`
+              )
+              .join('')}
+          </tbody>
+        </table>
+      </div>
+    </div>
+  `;
+
+  container.querySelector('#btn-open-add-cat')?.addEventListener('click', () => {
+    openModal({
+      title: 'Tambah Kategori Pengeluaran',
+      size: 'sm',
+      bodyHTML: `<form id="add-cat-modal"><div class="form-field"><label>Nama Kategori <span class="req">*</span></label><input class="input" name="name" placeholder="Contoh: Ekspedisi &amp; Ongkir" required /></div></form>`,
+      footerHTML: `<button type="button" class="btn btn-secondary" data-modal-close>Batal</button><button type="submit" form="add-cat-modal" class="btn btn-primary">Simpan</button>`,
+      onMount: (panel) => {
+        panel.querySelector('#add-cat-modal')?.addEventListener('submit', (e) => {
+          e.preventDefault();
+          try {
+            engine.addExpenseCategory({ name: new FormData(e.target).get('name') });
+            closeModal();
+            showToast('Kategori pengeluaran ditambahkan');
+          } catch (err) {
+            showToast(err.message, 'error');
+          }
+        });
+      },
+    });
+  });
+
+  container.querySelectorAll('[data-edit-cat]').forEach((btn) => {
+    btn.addEventListener('click', () => {
+      const c = engine.state.expenseCategories.find((x) => x.id === btn.dataset.editCat);
+      if (!c) return;
+      openModal({
+        title: 'Edit Kategori Pengeluaran',
+        size: 'sm',
+        bodyHTML: `<form id="edit-cat-form"><div class="form-field"><label>Nama Kategori *</label><input class="input" name="name" value="${escapeHTML(c.name)}" required /></div></form>`,
+        footerHTML: `<button type="button" class="btn btn-secondary" data-modal-close>Batal</button><button type="submit" form="edit-cat-form" class="btn btn-primary">Simpan</button>`,
+        onMount: (panel) => {
+          panel.querySelector('#edit-cat-form')?.addEventListener('submit', (ev) => {
+            ev.preventDefault();
+            try {
+              engine.updateExpenseCategory(c.id, { name: new FormData(ev.target).get('name') });
+              closeModal();
+              showToast('Kategori diperbarui');
+            } catch (err) {
+              showToast(err.message, 'error');
+            }
+          });
+        },
+      });
+    });
+  });
+  container.querySelectorAll('[data-toggle-cat]').forEach((btn) => {
+    btn.addEventListener('click', () => {
+      const c = engine.state.expenseCategories.find((x) => x.id === btn.dataset.toggleCat);
+      if (c) engine.toggleExpenseCategory(c.id, !c.isActive);
+    });
+  });
+  container.querySelectorAll('[data-del-cat]').forEach((btn) => {
+    btn.addEventListener('click', () => {
+      const c = engine.state.expenseCategories.find((x) => x.id === btn.dataset.delCat);
+      openConfirmDialog({
+        title: `Hapus Kategori ${c?.name || ''}?`,
+        message: 'Kategori pengeluaran ini akan dihapus permanen.',
+        confirmLabel: 'Ya, Hapus',
+        danger: true,
+        onConfirm: () => {
+          try {
+            engine.deleteExpenseCategory(btn.dataset.delCat);
+            showToast('Kategori berhasil dihapus');
+          } catch (err) {
+            showToast(err.message, 'error');
+          }
+        },
+      });
+    });
+  });
+}
+
+/* =========================================================================
+   8. PENGGUNA & HAK AKSES (Modal-First CRUD, Dipisah Master vs Karyawan)
+   ========================================================================= */
+function renderUsersTab(container, engine) {
+  const storeName = (id) => engine.state.stores.find((s) => s.id === id)?.name || id;
+  const masterUsers = engine.state.users.filter((u) => u.role === 'owner');
+  const staffUsers = engine.state.users.filter((u) => u.role !== 'owner');
+
+  const renderUserRows = (list) =>
+    list.length === 0
+      ? '<tr><td colspan="5" style="color:var(--muted);text-align:center;padding:18px;">Belum ada akun pada kelompok ini.</td></tr>'
+      : list
+          .map(
+            (u) => `<tr>
+              <td>
+                <strong>${escapeHTML(u.displayName)}</strong>
+                <div class="mono" style="font-size:11.5px;color:var(--muted);">${escapeHTML(u.email || '-')}</div>
+              </td>
+              <td>
+                ${
+                  u.role === 'owner'
+                    ? '<span class="badge badge-primary">Master (Penuh)</span>'
+                    : '<span class="badge badge-success">Karyawan (Penjualan)</span>'
+                }
+              </td>
+              <td>${u.role === 'owner' ? '<strong>Seluruh Cabang</strong>' : (u.storeIds || []).map((sid) => `<span class="badge badge-neutral" style="margin:2px 3px 2px 0;">${escapeHTML(storeName(sid))}</span>`).join('') || '-'}</td>
+              <td>${activeStatusBadge(u.isActive)}</td>
+              <td class="col-actions">
+                <div class="action-group">
+                  <button type="button" class="act-btn act-icon act-edit" data-edit-usr="${u.id}" title="Edit Akun & Password">${icon('edit', 14)}</button>
+                  <button type="button" class="act-btn act-neutral" data-toggle-usr="${u.id}">${u.isActive ? 'Nonaktif' : 'Aktif'}</button>
+                  ${u.id !== engine.state.currentUserId ? `<button type="button" class="act-btn act-icon act-danger" data-del-usr="${u.id}" title="Hapus Akun">${icon('trash', 14)}</button>` : ''}
+                </div>
+              </td>
+            </tr>`
+          )
+          .join('');
+
+  container.innerHTML = `
+    <div style="display:flex;justify-content:space-between;align-items:center;gap:12px;flex-wrap:wrap;margin-bottom:14px;">
+      <div>
+        <div style="font-size:15px;font-weight:700;">Manajemen Akun &amp; Pembatasan Cabang</div>
+        <div style="font-size:12.5px;color:var(--muted);">Master melihat seluruh keuangan; Karyawan hanya fokus penjualan &amp; stok cabang terpilih.</div>
+      </div>
+      <button type="button" class="btn btn-primary btn-sm" id="btn-open-add-user">${icon('plus', 14)} Buat Akun Baru</button>
+    </div>
+
+    <div class="card" style="margin-bottom:16px;">
+      <div class="card-header">
+        <div>
+          <div class="card-title">Akun Master / Owner (${masterUsers.length})</div>
+          <div class="card-desc">Akses penuh ke seluruh cabang, modal, pengeluaran, laporan &amp; pengaturan.</div>
+        </div>
+      </div>
+      <div class="table-wrap">
+        <table>
+          <thead><tr><th>Nama &amp; Email</th><th>Hak Akses</th><th>Cakupan Cabang</th><th>Status</th><th class="col-actions">Aksi</th></tr></thead>
+          <tbody>${renderUserRows(masterUsers)}</tbody>
+        </table>
+      </div>
+    </div>
+
+    <div class="card">
+      <div class="card-header">
+        <div>
+          <div class="card-title">Akun Karyawan / Admin Penjualan (${staffUsers.length})</div>
+          <div class="card-desc">Fokus penjualan, barter, kuitansi PDF &amp; Stock Opname (modal &amp; pengeluaran disembunyikan).</div>
+        </div>
+      </div>
+      <div class="table-wrap">
+        <table>
+          <thead><tr><th>Nama &amp; Email</th><th>Hak Akses</th><th>Cabang Ditugaskan</th><th>Status</th><th class="col-actions">Aksi</th></tr></thead>
+          <tbody>${renderUserRows(staffUsers)}</tbody>
+        </table>
+      </div>
+    </div>
+  `;
+
+  container.querySelector('#btn-open-add-user')?.addEventListener('click', () => {
+    openModal({
+      title: 'Buat Akun Master / Karyawan Cabang',
+      bodyHTML: `
+        <form id="add-user-modal" class="form-grid">
+          <div class="form-field"><label>Nama Lengkap <span class="req">*</span></label><input class="input" name="displayName" placeholder="Contoh: Rina Admin Kemang" required /></div>
+          <div class="form-field"><label>Email Login <span class="req">*</span></label><input class="input" type="email" name="email" placeholder="nama@toko.id" required /></div>
+          <div class="form-field"><label>Password Login <span class="req">*</span></label><input class="input" type="password" name="password" minlength="6" placeholder="Min. 6 karakter" required /></div>
+          <div class="form-field">
+            <label>Hak Akses (Role)</label>
+            <select class="input" name="role" id="add-usr-role">
+              <option value="staff">Karyawan (Fokus Penjualan Cabang)</option>
+              <option value="owner">Master (Owner / Akses Penuh)</option>
+            </select>
+          </div>
+          <div class="form-field full" id="add-usr-stores-wrap">
+            <label>Cabang yang Dibuka untuk Karyawan Ini</label>
+            <div style="display:flex;gap:12px;flex-wrap:wrap;padding:10px 12px;border:1px solid var(--border);border-radius:9px;background:var(--surface-subtle);">
+              ${engine.state.stores
+                .map(
+                  (s) =>
+                    `<label style="display:inline-flex;align-items:center;gap:6px;font-weight:500;"><input type="checkbox" name="storeIds" value="${s.id}" checked /> ${escapeHTML(s.name)}</label>`
+                )
+                .join('')}
+            </div>
+          </div>
+        </form>
+      `,
+      footerHTML: `<button type="button" class="btn btn-secondary" data-modal-close>Batal</button><button type="submit" form="add-user-modal" class="btn btn-primary">${icon('plus', 14)} Buat Akun</button>`,
+      onMount: (panel) => {
+        const roleSel = panel.querySelector('#add-usr-role');
+        const storesWrap = panel.querySelector('#add-usr-stores-wrap');
+        roleSel?.addEventListener('change', () => {
+          if (storesWrap) storesWrap.style.display = roleSel.value === 'owner' ? 'none' : 'flex';
+        });
+        panel.querySelector('#add-user-modal')?.addEventListener('submit', (e) => {
+          e.preventDefault();
+          const fd = new FormData(e.target);
+          try {
+            engine.addUser({
+              displayName: fd.get('displayName'),
+              email: fd.get('email'),
+              password: fd.get('password'),
+              role: fd.get('role'),
+              storeIds: fd.getAll('storeIds'),
+            });
+            closeModal();
+            showToast('Akun baru berhasil dibuat');
+          } catch (err) {
+            showToast(err.message, 'error');
+          }
+        });
+      },
+    });
+  });
+
+  container.querySelectorAll('[data-edit-usr]').forEach((btn) => {
+    btn.addEventListener('click', () => {
+      const u = engine.state.users.find((x) => x.id === btn.dataset.editUsr);
+      if (!u) return;
+      openModal({
+        title: `Edit Akun — ${u.displayName}`,
+        size: 'sm',
+        bodyHTML: `
+          <form id="edit-usr-form" class="form-grid">
+            <div class="form-field full"><label>Nama Lengkap *</label><input class="input" name="displayName" value="${escapeHTML(u.displayName)}" required /></div>
+            <div class="form-field full"><label>Email Login *</label><input class="input" type="email" name="email" value="${escapeHTML(u.email || '')}" required /></div>
+            <div class="form-field full"><label>Reset Password Baru (opsional)</label><input class="input" type="password" name="password" minlength="6" placeholder="Kosongkan jika tidak ganti" /></div>
+            <div class="form-field full">
+              <label>Hak Akses</label>
+              <select class="input" name="role">
+                <option value="staff" ${u.role !== 'owner' ? 'selected' : ''}>Karyawan (Fokus Penjualan)</option>
+                <option value="owner" ${u.role === 'owner' ? 'selected' : ''}>Master (Owner / Akses Penuh)</option>
+              </select>
+            </div>
+            <div class="form-field full">
+              <label>Cabang yang Dibuka (Khusus Karyawan)</label>
+              <div style="display:flex;gap:10px;flex-wrap:wrap;">
+                ${engine.state.stores
+                  .map(
+                    (s) =>
+                      `<label style="display:inline-flex;align-items:center;gap:6px;"><input type="checkbox" name="storeIds" value="${s.id}" ${(u.storeIds || []).includes(s.id) ? 'checked' : ''} /> ${escapeHTML(s.name)}</label>`
+                  )
+                  .join('')}
+              </div>
+            </div>
+          </form>
+        `,
+        footerHTML: `<button type="button" class="btn btn-secondary" data-modal-close>Batal</button><button type="submit" form="edit-usr-form" class="btn btn-primary">Simpan</button>`,
+        onMount: (panel) => {
+          panel.querySelector('#edit-usr-form')?.addEventListener('submit', (ev) => {
+            ev.preventDefault();
+            const fd = new FormData(ev.target);
+            try {
+              engine.updateUser(u.id, {
+                displayName: fd.get('displayName'),
+                email: fd.get('email'),
+                password: fd.get('password'),
+                role: fd.get('role'),
+                storeIds: fd.getAll('storeIds'),
+              });
+              closeModal();
+              showToast('Akun pengguna berhasil diperbarui');
+            } catch (err) {
+              showToast(err.message, 'error');
+            }
+          });
+        },
+      });
+    });
+  });
+  container.querySelectorAll('[data-toggle-usr]').forEach((btn) => {
+    btn.addEventListener('click', () => {
+      const u = engine.state.users.find((x) => x.id === btn.dataset.toggleUsr);
+      if (!u) return;
+      try {
+        engine.updateUser(u.id, { isActive: !u.isActive });
+      } catch (err) {
+        showToast(err.message, 'error');
+      }
+    });
+  });
+  container.querySelectorAll('[data-del-usr]').forEach((btn) => {
+    btn.addEventListener('click', () => {
+      const u = engine.state.users.find((x) => x.id === btn.dataset.delUsr);
+      if (!u) return;
+      openConfirmDialog({
+        title: `Hapus Akun ${u.displayName}?`,
+        message: 'Akun ini tidak akan bisa login lagi. Lanjutkan?',
+        confirmLabel: 'Ya, Hapus',
+        danger: true,
+        onConfirm: () => {
+          try {
+            engine.deleteUser(u.id);
+            showToast('Akun pengguna dihapus');
+          } catch (err) {
+            showToast(err.message, 'error');
+          }
+        },
+      });
+    });
+  });
+}
+
+/* =========================================================================
+   9. BACKUP, AUDIT LOG & SUPABASE
+   ========================================================================= */
+function renderBackupAuditTab(container, engine) {
+  const env = getEnvConfig();
+  container.innerHTML = `
+    <div class="grid-2" style="margin-bottom:16px;">
+      <div class="card">
+        <div class="card-header">
+          <div>
+            <div class="card-title">Backup &amp; Reset Data</div>
+            <div class="card-desc">Ekspor/impor JSON memverifikasi keseimbangan neraca sebelum memulihkan data.</div>
+          </div>
+        </div>
+        <div class="card-body" style="display:flex;flex-direction:column;gap:12px;">
+          <div style="display:flex;gap:8px;flex-wrap:wrap;">
+            <button type="button" class="btn btn-primary btn-sm" id="btn-export-json">${icon('download', 14)} Ekspor Backup JSON</button>
+            <label class="btn btn-secondary btn-sm" style="cursor:pointer;">
+              ${icon('upload', 14)} Impor JSON
+              <input type="file" id="input-import-json" accept="application/json" style="display:none;" />
+            </label>
+          </div>
+          <hr style="border:none;border-top:1px solid var(--border);margin:4px 0;" />
+          <div style="display:flex;gap:8px;flex-wrap:wrap;">
+            <button type="button" class="btn btn-secondary btn-sm" id="btn-load-demo">Muat Data Simulasi</button>
+            <button type="button" class="btn btn-danger btn-sm" id="btn-reset-clean">Mulai Data Kosong</button>
+          </div>
+        </div>
+      </div>
+
+      <div class="card">
+        <div class="card-header">
+          <div>
+            <div class="card-title">Koneksi Supabase Cloud</div>
+            <div class="card-desc">Project URL &amp; Publishable Key (<code>sb_publishable_...</code>). Secret Key disimpan aman di <code>.env</code> server.</div>
+          </div>
+          <span class="badge ${env.mode === 'supabase' ? 'badge-success' : 'badge-neutral'}">${env.mode === 'supabase' ? 'Terhubung' : 'Lokal'}</span>
+        </div>
+        <div class="card-body">
+          <form id="supabase-cfg-form" class="form-grid">
+            <div class="form-field full">
+              <label>Mode Penyimpanan</label>
+              <select class="input" name="mode">
+                <option value="supabase" ${env.mode === 'supabase' ? 'selected' : ''}>Mode Supabase PostgreSQL &amp; Auth</option>
+                <option value="local" ${env.mode === 'local' ? 'selected' : ''}>Mode Lokal (Offline / Browser)</option>
+              </select>
+            </div>
+            <div class="form-field full">
+              <label>Supabase Project URL</label>
+              <input class="input" name="supabaseUrl" placeholder="https://xxxx.supabase.co" value="${escapeHTML(env.supabaseUrl || '')}" />
+            </div>
+            <div class="form-field full">
+              <label>Supabase Publishable Key</label>
+              <input class="input mono" name="supabaseAnonKey" placeholder="sb_publishable_..." value="${escapeHTML(env.supabaseAnonKey || '')}" />
+            </div>
+            <div class="form-field full" style="flex-direction:row;justify-content:space-between;align-items:center;gap:8px;flex-wrap:wrap;">
+              <div style="display:flex;gap:6px;flex-wrap:wrap;">
+                <button type="button" class="btn btn-secondary btn-sm" id="btn-copy-sb-sql">${icon('copy', 13)} Salin SQL</button>
+                <button type="button" class="btn btn-secondary btn-sm" id="btn-sync-sb">${icon('repeat', 13)} Sinkron</button>
+              </div>
+              <div style="display:flex;gap:6px;flex-wrap:wrap;">
+                <button type="button" class="btn btn-secondary btn-sm" id="btn-test-sb">Uji Koneksi</button>
+                <button type="submit" class="btn btn-primary btn-sm">Simpan</button>
+              </div>
+            </div>
+          </form>
+        </div>
+      </div>
+    </div>
+
+    <div class="card">
+      <div class="card-header">
+        <div>
+          <div class="card-title">Audit Log Aktivitas (${engine.state.auditLogs.length})</div>
+          <div class="card-desc">40 aktivitas terakhir yang tercatat oleh sistem.</div>
+        </div>
+      </div>
+      <div class="table-wrap">
+        <table>
+          <thead><tr><th>Waktu (WIB)</th><th>Pengguna</th><th>Aksi</th><th>Entitas</th><th>Ringkasan Data</th></tr></thead>
+          <tbody>
+            ${engine.state.auditLogs
+              .slice(0, 40)
+              .map(
+                (log) => `<tr>
+                  <td style="white-space:nowrap;">${formatDateTimeID(log.createdAt)}</td>
+                  <td><strong>${escapeHTML(log.userName)}</strong></td>
+                  <td><span class="badge badge-neutral">${escapeHTML(log.action)}</span></td>
+                  <td>${escapeHTML(log.entityType)}</td>
+                  <td class="mono" style="font-size:11.5px;max-width:320px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;">${escapeHTML(JSON.stringify(log.afterData || log.beforeData || {}))}</td>
+                </tr>`
+              )
+              .join('')}
+          </tbody>
+        </table>
+      </div>
+    </div>
+  `;
+
+  container.querySelector('#btn-export-json')?.addEventListener('click', () => {
+    downloadTextFile(`istock-backup-${todayWIB()}.json`, engine.exportBackupJSON(), 'application/json');
+    showToast('Backup JSON berhasil diunduh');
+  });
+
+  container.querySelector('#input-import-json')?.addEventListener('change', (e) => {
+    const file = e.target.files?.[0];
+    if (!file) return;
+    const reader = new FileReader();
+    reader.onload = () => {
+      openConfirmDialog({
+        title: 'Pulihkan Backup JSON?',
+        message: 'Seluruh data lokal saat ini akan diganti dengan isi file backup. Neraca akan diverifikasi otomatis sebelum diterapkan.',
+        confirmLabel: 'Ya, Pulihkan',
+        onConfirm: () => {
+          try {
+            engine.importBackupJSON(String(reader.result));
+            showToast('Backup berhasil dipulihkan dan terverifikasi seimbang');
+          } catch (err) {
+            showToast(err.message, 'error');
+          }
+        },
+      });
+    };
+    reader.readAsText(file);
+  });
+
+  container.querySelector('#btn-load-demo')?.addEventListener('click', () => {
+    openConfirmDialog({
+      title: 'Muat Data Simulasi Demo?',
+      message: 'Data lokal saat ini akan diganti dengan dataset simulasi iStock lengkap.',
+      confirmLabel: 'Muat Data Demo',
+      onConfirm: () => {
+        appStore.loadDemoDataset();
+        showToast('Dataset simulasi demo berhasil dimuat');
+      },
+    });
+  });
+
+  container.querySelector('#btn-reset-clean')?.addEventListener('click', () => {
+    openConfirmDialog({
+      title: 'Reset ke Bisnis Kosong?',
+      message: 'Semua data simulasi akan dihapus sehingga Anda dapat menginput cabang, akun, dan transaksi asli dari nol.',
+      confirmLabel: 'Reset Bersih',
+      danger: true,
+      onConfirm: () => {
+        appStore.resetToCleanBusiness();
+        showToast('Sistem direset ke data bisnis kosong');
+      },
+    });
+  });
+
+  container.querySelector('#supabase-cfg-form')?.addEventListener('submit', (e) => {
+    e.preventDefault();
+    const fd = new FormData(e.target);
+    try {
+      saveEnvConfig({
+        mode: fd.get('mode'),
+        supabaseUrl: String(fd.get('supabaseUrl') || '').trim(),
+        supabaseAnonKey: String(fd.get('supabaseAnonKey') || '').trim(),
+      });
+      showToast('Konfigurasi koneksi berhasil disimpan');
+    } catch (err) {
+      showToast(err.message, 'error');
+    }
+  });
+
+  container.querySelector('#btn-test-sb')?.addEventListener('click', async () => {
+    try {
+      const res = await supabaseAdapter.testConnection();
+      showToast(res.message, res.dbReady ? 'success' : 'warning');
+    } catch (err) {
+      showToast(err.message, 'error');
+    }
+  });
+
+  container.querySelector('#btn-copy-sb-sql')?.addEventListener('click', async () => {
+    try {
+      const r = await fetch('supabase/SETUP_ALL_IN_ONE.sql');
+      if (!r.ok) throw new Error('File SQL setup tidak ditemukan');
+      const sql = await r.text();
+      await navigator.clipboard.writeText(sql);
+      showToast('SQL Setup disalin! Tempel & klik Run di Supabase SQL Editor.');
+    } catch (err) {
+      showToast(err.message, 'error');
+    }
+  });
+
+  container.querySelector('#btn-sync-sb')?.addEventListener('click', async () => {
+    try {
+      const ok = await appStore.pushToCloud(engine.state, { silent: false });
+      if (ok) showToast('Data berhasil disinkronkan ke Supabase Cloud!');
+      else showToast('Tabel istock_cloud_state belum dibuat. Klik "Salin SQL" lalu jalankan di Supabase SQL Editor.', 'warning');
+    } catch (err) {
+      showToast(err.message, 'error');
+    }
+  });
+}
+
+/* =========================================================================
+   MASTER DROPDOWN: PJ, TIPPER & SUPPLIER
+   ========================================================================= */
+function renderDropdownsTab(container, engine) {
+  const pjs = [...new Set([
+    ...(engine.state.resellerPjs || []),
+    ...(engine.state.resellerOrders || []).map((r) => r.pj).filter(Boolean),
+  ])].sort((a, b) => a.localeCompare(b));
+
+  const tippers = [...new Set([
+    ...(engine.state.resellerTippers || []),
+    ...(engine.state.resellerOrders || []).map((r) => r.namaTipper).filter(Boolean),
+  ])].sort((a, b) => a.localeCompare(b));
+
+  const suppliers = [...new Set([
+    ...(engine.state.resellerSuppliers || []),
+    ...(engine.state.resellerOrders || []).map((r) => r.namaSeller).filter(Boolean),
+    ...(engine.state.inventoryUnits || []).map((u) => u.supplierName).filter(Boolean),
+  ])].sort((a, b) => a.localeCompare(b));
+
+  const renderMasterListCard = ({ idPrefix, title, desc, placeholder, btnLabel, items, emptyText }) => `
+    <div class="card">
+      <div class="card-header">
+        <div>
+          <div class="card-title">${escapeHTML(title)} (${items.length})</div>
+          <div class="card-desc">${escapeHTML(desc)}</div>
+        </div>
+      </div>
+      <div class="card-body">
+        <form class="set-dd-form" data-dd-add="${idPrefix}" style="display:flex;gap:8px;margin-bottom:14px;">
+          <input class="input" name="itemName" placeholder="${escapeHTML(placeholder)}" required />
+          <button type="submit" class="btn btn-primary btn-sm" style="white-space:nowrap;">${icon('plus', 14)} ${escapeHTML(btnLabel)}</button>
+        </form>
+        ${
+          items.length === 0
+            ? `<div style="font-size:12.5px;color:var(--muted);padding:12px 14px;border:1px dashed var(--border-strong);border-radius:var(--radius-md);background:var(--background);">${escapeHTML(emptyText)}</div>`
+            : `<div class="table-wrap">
+                <table>
+                  <thead><tr><th>Nama</th><th class="col-actions">Aksi</th></tr></thead>
+                  <tbody>
+                    ${items
+                      .map(
+                        (name) => `<tr>
+                          <td><strong>${escapeHTML(name)}</strong></td>
+                          <td class="col-actions">
+                            <div class="action-group">
+                              <button type="button" class="act-btn act-icon act-edit" data-dd-edit="${idPrefix}" data-dd-val="${escapeHTML(name)}" title="Ubah Nama">${icon('edit', 14)}</button>
+                              <button type="button" class="act-btn act-icon act-danger" data-dd-del="${idPrefix}" data-dd-val="${escapeHTML(name)}" title="Hapus dari Daftar">${icon('trash', 14)}</button>
+                            </div>
+                          </td>
+                        </tr>`
+                      )
+                      .join('')}
+                  </tbody>
+                </table>
+              </div>`
+        }
+      </div>
+    </div>
+  `;
+
+  container.innerHTML = `
+    <div style="display:flex;flex-direction:column;gap:16px;">
+      ${renderMasterListCard({
+        idPrefix: 'pj',
+        title: 'Dropdown PJ (Penanggung Jawab)',
+        desc: 'Daftar pilihan PJ yang otomatis muncul di form Input & Edit List Barang Reseller.',
+        placeholder: 'Ketik nama PJ baru (contoh: Raka, Dina)...',
+        btnLabel: 'Tambah PJ',
+        items: pjs,
+        emptyText: 'Belum ada data PJ. Tambahkan nama PJ di kolom atas.',
+      })}
+
+      ${renderMasterListCard({
+        idPrefix: 'tipper',
+        title: 'Dropdown Tipper / Pembawa HP',
+        desc: 'Daftar pilihan Tipper / pembawa barang yang muncul di Workspace Reseller.',
+        placeholder: 'Ketik nama Tipper / Pembawa baru...',
+        btnLabel: 'Tambah Tipper',
+        items: tippers,
+        emptyText: 'Belum ada data Tipper. Tambahkan nama Tipper di kolom atas.',
+      })}
+
+      ${renderMasterListCard({
+        idPrefix: 'supplier',
+        title: 'Dropdown Supplier / Seller',
+        desc: 'Daftar Supplier / Seller yang otomatis muncul di form Reseller dan Barang Masuk Toko.',
+        placeholder: 'Ketik nama Supplier / Seller baru...',
+        btnLabel: 'Tambah Supplier',
+        items: suppliers,
+        emptyText: 'Belum ada data Supplier. Tambahkan nama Supplier di kolom atas.',
+      })}
+    </div>
+  `;
+
+  const addHandlers = {
+    pj: (v) => engine.addResellerPj(v),
+    tipper: (v) => engine.addResellerTipper(v),
+    supplier: (v) => engine.addResellerSupplier(v),
+  };
+  const updateHandlers = {
+    pj: (o, n) => engine.updateResellerPj(o, n),
+    tipper: (o, n) => engine.updateResellerTipper(o, n),
+    supplier: (o, n) => engine.updateResellerSupplier(o, n),
+  };
+  const deleteHandlers = {
+    pj: (v) => engine.deleteResellerPj(v),
+    tipper: (v) => engine.deleteResellerTipper(v),
+    supplier: (v) => engine.deleteResellerSupplier(v),
+  };
+  const labelMap = { pj: 'PJ', tipper: 'Tipper', supplier: 'Supplier' };
+
+  container.querySelectorAll('[data-dd-add]').forEach((form) => {
+    form.addEventListener('submit', (e) => {
+      e.preventDefault();
+      const kind = form.dataset.ddAdd;
+      const val = String(new FormData(form).get('itemName') || '').trim();
+      if (!val) return;
+      try {
+        addHandlers[kind](val);
+        showToast(`${labelMap[kind]} "${val}" ditambahkan ke dropdown`);
+        renderDropdownsTab(container, engine);
+      } catch (err) {
+        showToast(err.message, 'error');
+      }
+    });
+  });
+
+  container.querySelectorAll('[data-dd-edit]').forEach((btn) => {
+    btn.addEventListener('click', () => {
+      const kind = btn.dataset.ddEdit;
+      const oldVal = btn.dataset.ddVal;
+      openModal({
+        title: `Ubah Nama ${labelMap[kind]}`,
+        size: 'sm',
+        bodyHTML: `
+          <form id="dd-edit-form" class="form-grid">
+            <div class="form-field full">
+              <label>Nama ${labelMap[kind]} <span class="req">*</span></label>
+              <input class="input" name="newName" value="${escapeHTML(oldVal)}" required />
+            </div>
+          </form>
+        `,
+        footerHTML: `
+          <button type="button" class="btn btn-secondary" data-modal-close>Batal</button>
+          <button type="submit" form="dd-edit-form" class="btn btn-primary">Simpan Perubahan</button>
+        `,
+        onMount: (panel) => {
+          panel.querySelector('#dd-edit-form')?.addEventListener('submit', (e) => {
+            e.preventDefault();
+            const newVal = String(new FormData(e.target).get('newName') || '').trim();
+            try {
+              updateHandlers[kind](oldVal, newVal);
+              closeModal();
+              showToast(`${labelMap[kind]} diubah menjadi "${newVal}"`);
+              renderDropdownsTab(container, engine);
+            } catch (err) {
+              showToast(err.message, 'error');
+            }
+          });
+        },
+      });
+    });
+  });
+
+  container.querySelectorAll('[data-dd-del]').forEach((btn) => {
+    btn.addEventListener('click', () => {
+      const kind = btn.dataset.ddDel;
+      const val = btn.dataset.ddVal;
+      openConfirmDialog({
+        title: `Hapus ${labelMap[kind]} "${val}"?`,
+        message: `Pilihan "${val}" akan dihapus dari daftar dropdown master (data transaksi lama tetap aman).`,
+        confirmLabel: 'Ya, Hapus',
+        danger: true,
+        onConfirm: () => {
+          deleteHandlers[kind](val);
+          showToast(`${labelMap[kind]} "${val}" dihapus dari dropdown`);
+          renderDropdownsTab(container, engine);
+        },
+      });
+    });
+  });
+}

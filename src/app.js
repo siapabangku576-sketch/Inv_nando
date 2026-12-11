@@ -1,0 +1,667 @@
+// iStock — Main Application Router, Shell, Global Filters & Navigation
+
+import { appStore } from './services/store.js';
+import { initEnvConfig } from './config/env.js';
+import { addDays, escapeHTML, formatIDRInput, todayWIB } from './utils/format.js';
+import { icon } from './components/icons.js';
+import { showToast } from './components/ui.js';
+
+import { renderDashboardPage } from './pages/dashboard.js';
+import { renderInventoryPage } from './pages/inventory.js';
+import { renderSalesPage } from './pages/sales.js';
+import { renderSettlementsPage } from './pages/settlements.js';
+import { renderExpensesPage } from './pages/expenses.js';
+import { renderTransfersPage } from './pages/transfers.js';
+import { renderAccountsPage } from './pages/accounts.js';
+import { renderReportsPage } from './pages/reports.js';
+import { renderSettingsPage } from './pages/settings.js';
+import { renderStockOpnamePage } from './pages/stockOpname.js';
+import { renderResellerPage } from './pages/reseller.js';
+import { renderLoginPage } from './pages/login.js';
+
+const STAFF_ALLOWED_PAGES = new Set(['dashboard', 'inventory', 'stockOpname', 'sales', 'reseller']);
+
+const PAGE_META = {
+  dashboard: { title: 'Dashboard', sub: 'Ringkasan stok, penjualan, dan performa toko iPhone.' },
+  inventory: { title: 'Inventory & Stok Unit', sub: 'Pelacakan iPhone individual berbasis 4 digit IMEI & status kesiapan' },
+  stockOpname: { title: 'Stock Opname (SO)', sub: 'Audit fisik unit iPhone dengan scan cepat 4 digit IMEI & berita acara' },
+  sales: { title: 'Penjualan, Barter & Pembayaran', sub: 'Penjualan normal, tukar tambah/barter, draft, arsip lunas & bukti PDF' },
+  settlements: { title: 'Pencairan Dana Platform', sub: 'Cair otomatis H+1 atau ceklis manual jika dana sudah masuk lebih cepat' },
+  expenses: { title: 'Pengeluaran Operasional', sub: 'Biaya operasional toko dengan form modal rapi dan CRUD lengkap' },
+  transfers: { title: 'Mutasi Saldo Antar Akun', sub: 'Transfer internal antar kas, bank, dan e-wallet' },
+  accounts: { title: 'Kas & Rekening', sub: 'Saldo per akun, aliran masuk/keluar e-wallet & bank, modal & prive' },
+  reports: { title: 'Laporan Keuangan', sub: 'Penjualan, Arus Kas, Laba Rugi, Neraca & Unduh PDF Lengkap beserta Foto Stok' },
+  settings: { title: 'Pengaturan Sistem', sub: 'Identitas bisnis, keuangan awal, cabang, model & warna, platform H+1, pengguna & Supabase' },
+  reseller: { title: 'Workspace Reseller (List Barang & Penjualan)', sub: 'List barang bawaan tipper/seller, pantau landing Indonesia, lalu jual ke pembeli & hitung keuntungan per unit' },
+};
+
+const RESELLER_META = {
+  dashboard: { title: 'Dashboard Reseller', sub: 'Ringkasan nilai value barang, status landing Indonesia, unit siap jual, dan keuntungan reseller.' },
+  active: { title: 'List Barang Reseller', sub: 'Daftar unit bawaan tipper/supplier (Putih: belum sampai, Hijau: sudah landing & siap dijual).' },
+  sold: { title: 'Arsip Terjual', sub: 'Riwayat unit reseller yang sudah terjual (Hitam) beserta tanggal jual, harga jual, dan keuntungannya.' },
+  summary: { title: 'Rekap Pembawa (Tipper), Supplier & Pembeli', sub: 'Analisis volume unit, Harga Total (Take + Pajak), dan keuntungan per pembawa, supplier, dan pembeli.' },
+};
+
+const routerState = {
+  workspace: 'toko', // 'toko' | 'reseller'
+  page: 'dashboard',
+  subPage: '',
+  lastTokoPage: 'dashboard',
+  lastTokoSubPage: '',
+  lastResellerSubPage: 'dashboard',
+  workspaceJustSwitched: false,
+  openSubMenus: {
+    inventory: false,
+    reports: false,
+  },
+  params: {},
+  sidebarOpen: false,
+  filters: {
+    startDate: addDays(todayWIB(), -30),
+    endDate: todayWIB(),
+    storeId: '',
+  },
+};
+
+function navigate(page, subPage = '', params = {}) {
+  const prevWs = routerState.workspace;
+  let resolvedSub = subPage;
+  let resolvedParams = { ...(params || {}) };
+  if (page === 'reseller') {
+    if (resolvedSub === 'po') {
+      resolvedSub = 'active';
+      resolvedParams.statusSub = 'white';
+    } else if (resolvedSub === 'landing') {
+      resolvedSub = 'active';
+      resolvedParams.statusSub = 'green';
+    }
+    routerState.workspace = 'reseller';
+    routerState.page = 'reseller';
+    routerState.subPage = resolvedSub || routerState.lastResellerSubPage || 'dashboard';
+    routerState.lastResellerSubPage = routerState.subPage;
+  } else {
+    routerState.workspace = 'toko';
+    routerState.page = page;
+    routerState.subPage = resolvedSub;
+    routerState.lastTokoPage = page;
+    routerState.lastTokoSubPage = resolvedSub;
+    if (page === 'inventory' && resolvedSub !== 'receive') {
+      routerState.openSubMenus.inventory = true;
+    }
+    if (page === 'reports') {
+      routerState.openSubMenus.reports = true;
+    }
+  }
+  routerState.workspaceJustSwitched = prevWs !== routerState.workspace;
+  routerState.params = resolvedParams;
+  routerState.sidebarOpen = false;
+  renderApp();
+}
+
+function renderApp() {
+  const root = document.getElementById('app');
+  if (!root) return;
+
+  const engine = appStore.engine;
+
+  // Render modern Login screen if not authenticated
+  if (!appStore.isAuthenticated()) {
+    renderLoginPage(root, engine);
+    return;
+  }
+
+  const user = engine.getCurrentUser();
+  const isMaster = engine.isMaster(user);
+  const accessibleStores = engine.getAccessibleStores(user);
+
+  // Enforce strict role navigation: Karyawan can ONLY access sales/stock pages
+  if (!isMaster && !STAFF_ALLOWED_PAGES.has(routerState.page)) {
+    routerState.page = 'sales';
+    routerState.subPage = '';
+  }
+
+  // Enforce branch scope if non-master has store filter outside their access
+  if (routerState.filters.storeId && !engine.canAccessStore(routerState.filters.storeId, user)) {
+    routerState.filters.storeId = accessibleStores.length === 1 ? accessibleStores[0].id : '';
+  }
+  if (!isMaster && accessibleStores.length === 1) {
+    routerState.filters.storeId = accessibleStores[0].id;
+  }
+
+  const pendingCount = engine.state.payments.filter((p) => {
+    if (p.status !== 'PENDING') return false;
+    const sale = engine.state.sales.find((s) => s.id === p.saleId);
+    return sale && engine.canAccessStore(sale.storeId, user);
+  }).length;
+
+  const today = todayWIB();
+  const overdueCount = engine.state.payments.filter((p) => {
+    if (p.status !== 'PENDING' || !p.expectedSettlementDate || p.expectedSettlementDate >= today) return false;
+    const sale = engine.state.sales.find((s) => s.id === p.saleId);
+    return sale && engine.canAccessStore(sale.storeId, user);
+  }).length;
+
+  const cleanBrandName = String(engine.state.business.name || 'iStock').replace(/\s*\(Demo\)\s*/gi, '').trim() || engine.state.business.name;
+  const cleanUserName = String(user.displayName || 'Pengguna').replace(/\s*\([^)]*\)\s*$/g, '').trim() || user.displayName;
+  const isResellerWs = routerState.workspace === 'reseller';
+  const rslSub = isResellerWs ? routerState.subPage || 'dashboard' : '';
+  const meta = isResellerWs
+    ? RESELLER_META[rslSub] || RESELLER_META.dashboard
+    : routerState.page === 'inventory' && routerState.subPage === 'receive'
+      ? { title: 'Barang Masuk', sub: 'Riwayat penerimaan stok iPhone — klik + Input Barang Masuk untuk mencatat unit baru.' }
+      : PAGE_META[routerState.page] || PAGE_META.dashboard;
+  const isNav = (p) => routerState.page === p;
+
+  // Live Reseller sidebar counts
+  const rslAll = engine.state.resellerOrders || [];
+  const rslActiveCount = rslAll.filter((r) => !r.sold).length;
+  const rslSoldCount = rslAll.filter((r) => r.sold).length;
+
+  const animClass = routerState.workspaceJustSwitched ? 'ws-fade-in' : '';
+  routerState.workspaceJustSwitched = false;
+
+  const resellerSidebarHTML = `
+    <div class="nav-group">
+      <div class="nav-group-label">Ringkasan</div>
+      <button type="button" class="nav-item ${rslSub === 'dashboard' ? 'active' : ''}" data-nav="reseller" data-sub="dashboard">
+        ${icon('dashboard', 16)} <span>Dashboard</span>
+      </button>
+    </div>
+
+    <div class="nav-group">
+      <div class="nav-group-label">List &amp; Penjualan</div>
+      <button type="button" class="nav-item ${rslSub === 'active' ? 'active' : ''}" data-nav="reseller" data-sub="active">
+        ${icon('layers', 16)} <span>List Barang</span>
+        ${rslActiveCount > 0 ? `<span class="nav-badge">${rslActiveCount}</span>` : ''}
+      </button>
+      <button type="button" class="nav-item ${rslSub === 'sold' ? 'active' : ''}" data-nav="reseller" data-sub="sold">
+        ${icon('checkCircle', 16)} <span>Arsip Terjual</span>
+        ${rslSoldCount > 0 ? `<span class="nav-badge">${rslSoldCount}</span>` : ''}
+      </button>
+    </div>
+
+    <div class="nav-group">
+      <div class="nav-group-label">Laporan</div>
+      <button type="button" class="nav-item ${rslSub === 'summary' ? 'active' : ''}" data-nav="reseller" data-sub="summary">
+        ${icon('barChart', 16)} <span>Rekap Tipper &amp; Pembeli</span>
+      </button>
+    </div>
+  `;
+
+  const tokoSidebarHTML = `
+    <div class="nav-group">
+      <div class="nav-group-label">Ringkasan</div>
+      <button type="button" class="nav-item ${isNav('dashboard') ? 'active' : ''}" data-nav="dashboard">
+        ${icon('dashboard', 16)} <span>Dashboard</span>
+      </button>
+    </div>
+
+    <div class="nav-group">
+      <div class="nav-group-label">Operasional</div>
+      <button type="button" class="nav-item ${isNav('inventory') && routerState.subPage !== 'receive' ? 'active' : ''}" data-toggle-menu="inventory" data-default-sub="list" aria-expanded="${Boolean(routerState.openSubMenus.inventory)}">
+        ${icon('smartphone', 16)} <span>Inventory</span>
+        <span class="nav-chevron ${routerState.openSubMenus.inventory ? 'open' : ''}">${icon('chevronDown', 14)}</span>
+      </button>
+      ${
+        routerState.openSubMenus.inventory
+          ? `<div class="nav-sub-list">
+              <button type="button" class="nav-sub-item ${isNav('inventory') && (!routerState.subPage || routerState.subPage === 'list') ? 'active' : ''}" data-nav="inventory" data-sub="list">Daftar Unit</button>
+              <button type="button" class="nav-sub-item ${isNav('inventory') && routerState.subPage === 'movements' ? 'active' : ''}" data-nav="inventory" data-sub="movements">Riwayat Perpindahan</button>
+            </div>`
+          : ''
+      }
+      ${
+        isMaster
+          ? `<button type="button" class="nav-item ${isNav('inventory') && routerState.subPage === 'receive' ? 'active' : ''}" data-nav="inventory" data-sub="receive">
+              ${icon('box', 16)} <span>Barang Masuk</span>
+            </button>`
+          : ''
+      }
+      <button type="button" class="nav-item ${isNav('sales') ? 'active' : ''}" data-nav="sales">
+        ${icon('shoppingBag', 16)} <span>Penjualan &amp; Barter</span>
+      </button>
+      <button type="button" class="nav-item ${isNav('stockOpname') ? 'active' : ''}" data-nav="stockOpname">
+        ${icon('clipboardCheck', 16)} <span>Stock Opname (SO)</span>
+      </button>
+      ${
+        isMaster
+          ? `<button type="button" class="nav-item ${isNav('settlements') ? 'active' : ''}" data-nav="settlements">
+              ${icon('clock', 16)} <span>Pencairan Dana</span>
+              ${pendingCount > 0 ? `<span class="nav-badge ${overdueCount > 0 ? 'danger' : ''}">${pendingCount}</span>` : ''}
+            </button>`
+          : ''
+      }
+    </div>
+
+    ${
+      isMaster
+        ? `<div class="nav-group">
+            <div class="nav-group-label">Keuangan</div>
+            <button type="button" class="nav-item ${isNav('expenses') ? 'active' : ''}" data-nav="expenses">
+              ${icon('receipt', 16)} <span>Pengeluaran</span>
+            </button>
+            <button type="button" class="nav-item ${isNav('transfers') ? 'active' : ''}" data-nav="transfers">
+              ${icon('arrowsLR', 16)} <span>Mutasi Saldo</span>
+            </button>
+            <button type="button" class="nav-item ${isNav('accounts') ? 'active' : ''}" data-nav="accounts">
+              ${icon('wallet', 16)} <span>Kas &amp; Rekening</span>
+            </button>
+            <button type="button" class="nav-item ${isNav('reports') ? 'active' : ''}" data-toggle-menu="reports" data-default-sub="sales" aria-expanded="${Boolean(routerState.openSubMenus.reports)}">
+              ${icon('barChart', 16)} <span>Laporan Keuangan</span>
+              <span class="nav-chevron ${routerState.openSubMenus.reports ? 'open' : ''}">${icon('chevronDown', 14)}</span>
+            </button>
+            ${
+              routerState.openSubMenus.reports
+                ? `<div class="nav-sub-list">
+                    <button type="button" class="nav-sub-item ${isNav('reports') && (!routerState.subPage || routerState.subPage === 'sales') ? 'active' : ''}" data-nav="reports" data-sub="sales">Laporan Penjualan</button>
+                    <button type="button" class="nav-sub-item ${isNav('reports') && routerState.subPage === 'cashflow' ? 'active' : ''}" data-nav="reports" data-sub="cashflow">Arus Kas</button>
+                    <button type="button" class="nav-sub-item ${isNav('reports') && routerState.subPage === 'pnl' ? 'active' : ''}" data-nav="reports" data-sub="pnl">Laba Rugi</button>
+                    <button type="button" class="nav-sub-item ${isNav('reports') && routerState.subPage === 'balance' ? 'active' : ''}" data-nav="reports" data-sub="balance">Neraca</button>
+                  </div>`
+                : ''
+            }
+          </div>
+
+          <div class="nav-group">
+            <div class="nav-group-label">Konfigurasi</div>
+            <button type="button" class="nav-item ${isNav('settings') ? 'active' : ''}" data-nav="settings" data-sub="business">
+              ${icon('settings', 16)} <span>Pengaturan</span>
+            </button>
+          </div>`
+        : ''
+    }
+  `;
+
+  // UNIFIED SMOOTH SHELL — Same Sidebar + Topbar Frame, Only Nav & Workspace Content Swap Smoothly!
+  root.innerHTML = `
+    <div class="sidebar-backdrop ${routerState.sidebarOpen ? 'open' : ''}" id="sidebar-backdrop"></div>
+    <aside class="sidebar ${routerState.sidebarOpen ? 'open' : ''}" id="sidebar">
+      <div class="sidebar-brand">
+        <div class="brand-mark">${isResellerWs ? 'iR' : 'iS'}</div>
+        <div class="brand-info">
+          <div class="brand-title">${escapeHTML(cleanBrandName)}</div>
+          <div class="brand-sub">${isResellerWs ? 'Reseller &amp; Import MY' : 'iPhone Store Management'}</div>
+        </div>
+      </div>
+
+      <nav class="sidebar-nav ${animClass}" aria-label="Navigasi utama">
+        ${isResellerWs ? resellerSidebarHTML : tokoSidebarHTML}
+      </nav>
+
+      <div class="sidebar-footer">
+        <div class="sidebar-user-card">
+          <div class="sidebar-user-avatar">${escapeHTML((cleanUserName || 'U').slice(0, 2).toUpperCase())}</div>
+          <div class="sidebar-user-meta">
+            <div class="sidebar-user-name">${escapeHTML(cleanUserName)}</div>
+            <div class="sidebar-user-role">
+              <span class="role-chip ${isMaster ? 'master' : 'staff'}">${isMaster ? 'MASTER' : 'KARYAWAN'}</span>
+            </div>
+          </div>
+          <button type="button" class="btn-logout-icon" id="btn-logout" title="Keluar dari akun" aria-label="Keluar dari akun">${icon('undo', 15)}</button>
+        </div>
+      </div>
+    </aside>
+
+    <div class="main-area">
+      <header class="topbar">
+        <div class="topbar-left" style="flex:1;min-width:260px;max-width:640px;">
+          <button type="button" class="menu-toggle" id="menu-toggle" aria-label="Buka menu">${icon('menu', 18)}</button>
+          <div class="workspace-switcher" role="tablist" aria-label="Pilih mode Toko atau Reseller">
+            <button type="button" role="tab" aria-selected="${!isResellerWs}" class="ws-tab-btn ${!isResellerWs ? 'active' : ''}" data-ws-switch="toko">
+              ${icon('store', 14)} Toko
+            </button>
+            <button type="button" role="tab" aria-selected="${isResellerWs}" class="ws-tab-btn ${isResellerWs ? 'active' : ''}" data-ws-switch="reseller">
+              ${icon('truck', 14)} Reseller
+            </button>
+          </div>
+          <div class="global-search-wrap">
+            <span class="global-search-icon">${icon('search', 15)}</span>
+            <input type="search" id="global-quick-search" class="global-search-input" placeholder="${isResellerWs ? 'Cari seller MY, customer, tipe HP, IMEI, resi Lalamove...' : 'Cari IMEI, nama pelanggan, atau nomor transaksi...'}" autocomplete="off" />
+            <kbd class="global-search-kbd">Ctrl + K</kbd>
+            <div class="global-search-dropdown" id="global-search-results" style="display:none;"></div>
+          </div>
+        </div>
+
+        <div class="topbar-controls">
+          ${
+            isResellerWs
+              ? `<div class="filter-pill" style="background:var(--tint);border-color:#C7DBFB;color:var(--primary);font-weight:600;font-size:12px;">
+                  ${icon('truck', 14)} <span>List Bawaan &amp; Penjualan</span>
+                </div>`
+              : `<label class="filter-pill" title="Filter cabang">
+                  ${icon('store', 14)}
+                  <select id="global-store-filter">
+                    ${user.role === 'owner' || accessibleStores.length > 1 ? '<option value="">Semua Cabang</option>' : ''}
+                    ${accessibleStores
+                      .map(
+                        (s) =>
+                          `<option value="${s.id}" ${routerState.filters.storeId === s.id ? 'selected' : ''}>${escapeHTML(s.name)}</option>`
+                      )
+                      .join('')}
+                  </select>
+                </label>
+
+                <div class="filter-pill" title="Rentang tanggal periode (Asia/Jakarta)">
+                  <input type="date" id="global-start-date" value="${routerState.filters.startDate}" aria-label="Tanggal mulai" />
+                  <span style="color:var(--muted);">–</span>
+                  <input type="date" id="global-end-date" value="${routerState.filters.endDate}" aria-label="Tanggal akhir" />
+                </div>
+
+                ${
+                  isMaster
+                    ? `<button type="button" class="topbar-icon-btn" id="topbar-bell-btn" title="Pencairan Dana Pending (${pendingCount})">
+                        ${icon('bell', 17)}
+                        ${pendingCount > 0 ? `<span class="topbar-bell-dot"></span>` : ''}
+                      </button>`
+                    : ''
+                }`
+          }
+          <div class="topbar-avatar-pill" title="${escapeHTML(user.displayName)} (${isMaster ? 'Master' : 'Karyawan'})">
+            ${escapeHTML((user.displayName || 'U').slice(0, 2).toUpperCase())}
+          </div>
+        </div>
+      </header>
+
+      <main class="content-body ${animClass}">
+        <div class="page-heading-block">
+          <h1>${escapeHTML(meta.title)}</h1>
+          <div class="page-subtitle">${escapeHTML(meta.sub)}</div>
+        </div>
+        <div id="page-content"></div>
+      </main>
+
+      <footer class="copyright-bar-wrap no-print" aria-label="Copyright">
+        <div class="copyright-pill">
+          <img src="assets/img/daysheet-logo.png" alt="DaySheet" width="18" height="18" />
+          <span>Copyright &copy; ${new Date().getFullYear()} by <span class="brand-accent">daysheet.id</span></span>
+        </div>
+      </footer>
+    </div>
+  `;
+
+  // Wire navigation & global controls
+  root.querySelectorAll('[data-toggle-menu]').forEach((btn) => {
+    btn.addEventListener('click', () => {
+      const menuKey = btn.dataset.toggleMenu;
+      const defaultSub = btn.dataset.defaultSub || '';
+      const isCurrentlyOnGroup =
+        routerState.workspace === 'toko' &&
+        routerState.page === menuKey &&
+        (menuKey !== 'inventory' || routerState.subPage !== 'receive');
+
+      if (routerState.openSubMenus[menuKey]) {
+        // Clicking an already-open expandable parent collapses its sub-menu tree cleanly
+        routerState.openSubMenus[menuKey] = false;
+        renderApp();
+      } else {
+        routerState.openSubMenus[menuKey] = true;
+        if (!isCurrentlyOnGroup) {
+          navigate(menuKey, defaultSub);
+        } else {
+          renderApp();
+        }
+      }
+    });
+  });
+
+  root.querySelectorAll('[data-nav]').forEach((btn) => {
+    btn.addEventListener('click', () => navigate(btn.dataset.nav, btn.dataset.sub || ''));
+  });
+  root.querySelectorAll('[data-ws-switch]').forEach((btn) => {
+    btn.addEventListener('click', () => {
+      const targetWs = btn.dataset.wsSwitch;
+      if (targetWs === 'reseller') {
+        navigate('reseller');
+      } else {
+        navigate(routerState.lastTokoPage || 'dashboard', routerState.lastTokoSubPage || '');
+      }
+    });
+  });
+  root.querySelector('#menu-toggle')?.addEventListener('click', () => {
+    routerState.sidebarOpen = !routerState.sidebarOpen;
+    renderApp();
+  });
+  root.querySelector('#sidebar-backdrop')?.addEventListener('click', () => {
+    routerState.sidebarOpen = false;
+    renderApp();
+  });
+
+  root.querySelector('#btn-logout')?.addEventListener('click', async () => {
+    await appStore.logout();
+    routerState.page = 'dashboard';
+    routerState.subPage = '';
+    showToast('Anda telah keluar dari akun');
+  });
+
+  root.querySelector('#topbar-bell-btn')?.addEventListener('click', () => navigate('settlements'));
+
+  // Global Quick Search (IMEI, Customer, Sale Number)
+  const gSearchInput = root.querySelector('#global-quick-search');
+  const gSearchBox = root.querySelector('#global-search-results');
+  const runGlobalSearch = (raw) => {
+    const q = String(raw || '').trim().toLowerCase();
+    if (!q || !gSearchBox) {
+      if (gSearchBox) gSearchBox.style.display = 'none';
+      return;
+    }
+
+    if (isResellerWs) {
+      const rslHits = (engine.state.resellerOrders || [])
+        .filter((r) => `${r.orderCode} ${r.namaSeller} ${r.customerName} ${r.tipeHp} ${r.imei1} ${r.imei2} ${r.noResi || ''} ${r.resiLalamove} ${r.pj} ${r.namaTipper}`.toLowerCase().includes(q))
+        .slice(0, 6);
+      if (rslHits.length === 0) {
+        gSearchBox.innerHTML = `<div class="gsearch-empty">Tidak ditemukan order reseller untuk "${escapeHTML(raw)}"</div>`;
+        gSearchBox.style.display = 'block';
+        return;
+      }
+      gSearchBox.innerHTML = `
+        <div class="gsearch-group-lbl">Order Reseller Malaysia</div>
+        ${rslHits
+          .map(
+            (r) => `<button type="button" class="gsearch-item" data-gsearch-nav="reseller" data-gsearch-sub="${r.sold ? 'sold' : 'active'}">
+              <div><strong>${escapeHTML(r.tipeHp)} ${escapeHTML(r.kapasitas || '')}</strong> · ${escapeHTML(r.customerName || r.namaSeller || '-')}</div>
+              <span class="mono" style="color:var(--primary);font-weight:700;">${escapeHTML(r.imei1 || r.orderCode)}</span>
+            </button>`
+          )
+          .join('')}
+      `;
+      gSearchBox.style.display = 'block';
+      gSearchBox.querySelectorAll('[data-gsearch-nav]').forEach((btn) => {
+        btn.addEventListener('click', () => {
+          gSearchBox.style.display = 'none';
+          navigate(btn.dataset.gsearchNav, btn.dataset.gsearchSub || '');
+        });
+      });
+      return;
+    }
+
+    const unitHits = engine.state.inventoryUnits
+      .filter((u) => engine.canAccessStore(u.currentStoreId, user))
+      .filter((u) => `${u.modelName} ${u.storage} ${u.color} ${u.imei1} ${u.imei2}`.toLowerCase().includes(q))
+      .slice(0, 4);
+    const saleHits = engine.state.sales
+      .filter((s) => engine.canAccessStore(s.storeId, user))
+      .filter((s) => `${s.saleNumber} ${s.customerName} ${s.customerPhone || ''}`.toLowerCase().includes(q))
+      .slice(0, 4);
+
+    if (unitHits.length === 0 && saleHits.length === 0) {
+      gSearchBox.innerHTML = `<div class="gsearch-empty">Tidak ditemukan hasil untuk "${escapeHTML(raw)}"</div>`;
+      gSearchBox.style.display = 'block';
+      return;
+    }
+
+    gSearchBox.innerHTML = `
+      ${
+        unitHits.length > 0
+          ? `<div class="gsearch-group-lbl">Unit Inventory</div>
+             ${unitHits
+               .map(
+                 (u) => `<button type="button" class="gsearch-item" data-gsearch-nav="inventory" data-gsearch-sub="list">
+                   <div><strong>${escapeHTML(u.modelName)} ${escapeHTML(u.storage)}</strong> · ${escapeHTML(u.color)}</div>
+                   <span class="mono" style="color:var(--primary);font-weight:700;">IMEI ${escapeHTML(u.imei1)}</span>
+                 </button>`
+               )
+               .join('')}`
+          : ''
+      }
+      ${
+        saleHits.length > 0
+          ? `<div class="gsearch-group-lbl">Transaksi Penjualan</div>
+             ${saleHits
+               .map(
+                 (s) => `<button type="button" class="gsearch-item" data-gsearch-nav="sales">
+                   <div><strong>${escapeHTML(s.saleNumber)}</strong> · ${escapeHTML(s.customerName)}</div>
+                   <span style="font-size:11.5px;color:var(--muted);">${escapeHTML(s.saleDate)}</span>
+                 </button>`
+               )
+               .join('')}`
+          : ''
+      }
+    `;
+    gSearchBox.style.display = 'block';
+    gSearchBox.querySelectorAll('[data-gsearch-nav]').forEach((btn) => {
+      btn.addEventListener('click', () => {
+        gSearchBox.style.display = 'none';
+        navigate(btn.dataset.gsearchNav, btn.dataset.gsearchSub || '');
+      });
+    });
+  };
+  gSearchInput?.addEventListener('input', (e) => runGlobalSearch(e.target.value));
+  gSearchInput?.addEventListener('blur', () => setTimeout(() => { if (gSearchBox) gSearchBox.style.display = 'none'; }, 180));
+
+  root.querySelector('#global-store-filter')?.addEventListener('change', (e) => {
+    routerState.filters.storeId = e.target.value;
+    renderApp();
+  });
+  root.querySelector('#global-start-date')?.addEventListener('change', (e) => {
+    routerState.filters.startDate = e.target.value;
+    renderApp();
+  });
+  root.querySelector('#global-end-date')?.addEventListener('change', (e) => {
+    routerState.filters.endDate = e.target.value;
+    renderApp();
+  });
+
+  // Render active page
+  const pageRoot = root.querySelector('#page-content');
+  const ctx = {
+    engine,
+    filters: routerState.filters,
+    subPage: routerState.subPage,
+    params: routerState.params,
+    navigate,
+  };
+
+  switch (routerState.page) {
+    case 'inventory':
+      renderInventoryPage(pageRoot, ctx);
+      break;
+    case 'stockOpname':
+      renderStockOpnamePage(pageRoot, ctx);
+      break;
+    case 'sales':
+      renderSalesPage(pageRoot, ctx);
+      break;
+    case 'settlements':
+      renderSettlementsPage(pageRoot, ctx);
+      break;
+    case 'expenses':
+      renderExpensesPage(pageRoot, ctx);
+      break;
+    case 'transfers':
+      renderTransfersPage(pageRoot, ctx);
+      break;
+    case 'accounts':
+      renderAccountsPage(pageRoot, ctx);
+      break;
+    case 'reports':
+      renderReportsPage(pageRoot, ctx);
+      break;
+    case 'settings':
+      renderSettingsPage(pageRoot, ctx);
+      break;
+    case 'reseller':
+      renderResellerPage(pageRoot, ctx);
+      break;
+    default:
+      renderDashboardPage(pageRoot, ctx);
+      break;
+  }
+}
+
+let lastCheckedAutoSettleDate = '';
+function checkAutoSettlements() {
+  const today = todayWIB();
+  if (lastCheckedAutoSettleDate === today) return;
+  lastCheckedAutoSettleDate = today;
+  const settled = appStore.engine.processAutoSettlements(today);
+  if (settled.length > 0) {
+    showToast(`${settled.length} pencairan platform jatuh tempo otomatis cair ke rekening rencana`);
+  }
+}
+
+// Ctrl + K global search shortcut
+if (typeof document !== 'undefined') {
+  document.addEventListener('keydown', (e) => {
+    if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 'k') {
+      const inp = document.getElementById('global-quick-search');
+      if (inp) {
+        e.preventDefault();
+        inp.focus();
+        inp.select();
+      }
+    }
+  });
+}
+
+// Global live auto-formatting for all IDR numeric inputs (e.g. 12000 -> 12.000)
+if (typeof document !== 'undefined') {
+  document.addEventListener(
+    'input',
+    (e) => {
+      const el = e.target;
+      if (!(el instanceof HTMLInputElement)) return;
+      if (!el.classList.contains('num') || el.readOnly || el.type === 'number') return;
+
+      const start = el.selectionStart ?? el.value.length;
+      const digitsBeforeCaret = el.value.slice(0, start).replace(/\D/g, '').length;
+      const formatted = formatIDRInput(el.value);
+      if (formatted === el.value) return;
+
+      el.value = formatted;
+      // Restore caret position right after the same digit count
+      let seen = 0;
+      let nextPos = formatted.length;
+      for (let i = 0; i < formatted.length; i++) {
+        if (/\d/.test(formatted[i])) seen++;
+        if (seen >= digitsBeforeCaret) {
+          nextPos = digitsBeforeCaret === 0 ? 0 : i + 1;
+          break;
+        }
+      }
+      try {
+        el.setSelectionRange(nextPos, nextPos);
+      } catch {
+        // ignore if input doesn't support selectionRange
+      }
+    },
+    true
+  );
+}
+
+appStore.subscribe(() => renderApp());
+
+async function bootstrap() {
+  await initEnvConfig();
+  if (appStore.authSession?.mode === 'supabase') {
+    appStore.pullFromCloud({ silent: true });
+  }
+  renderApp();
+  if (appStore.lastAutoSettledCount > 0) {
+    showToast(`${appStore.lastAutoSettledCount} pencairan platform jatuh tempo otomatis cair ke rekening rencana`);
+    appStore.lastAutoSettledCount = 0;
+  }
+}
+
+bootstrap();
+setInterval(checkAutoSettlements, 60 * 60 * 1000);

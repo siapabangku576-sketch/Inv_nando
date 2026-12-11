@@ -1,0 +1,11 @@
+{
+  "name": "istock-iphone-store",
+  "version": "1.0.0",
+  "description": "iStock — iPhone Store Management System (IMEI Inventory, Sales, Platform Settlements & Double-Entry Finance)",
+  "type": "module",
+  "scripts": {
+    "start": "node server.mjs",
+    "dev": "node server.mjs",
+    "test": "node --test tests/engine.test.mjs"
+  }
+}
