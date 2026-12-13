@@ -172,19 +172,37 @@ class AppStore {
     }
   }
 
-  async login(email, password, { deferEmit = false } = {}) {
+  async login(email, password, { deferEmit = false, authMode = 'auto' } = {}) {
     this._suppressEmit = Boolean(deferEmit);
     try {
-      if (supabaseAdapter.isSupabaseMode()) {
-        const sbSession = await supabaseAdapter.signInWithPassword(email, password);
-        const synced = this.engine.syncExternalAuthUser(sbSession.user);
-        this.authSession = { userId: synced.id, mode: 'supabase', email: synced.email, loggedInAt: new Date().toISOString() };
-        this._saveAuthSession(this.authSession);
-        // Pull latest cloud data (or initialize cloud table if empty)
-        await this.pullFromCloud({ silent: true });
-        const finalUser = this.engine.getCurrentUser();
-        if (!deferEmit) this._emit();
-        return finalUser;
+      const cleanEmail = String(email || '').trim().toLowerCase();
+      const useCloud = authMode !== 'local' && supabaseAdapter.isSupabaseMode();
+
+      if (useCloud) {
+        try {
+          const sbSession = await supabaseAdapter.signInWithPassword(email, password);
+          const synced = this.engine.syncExternalAuthUser(sbSession.user);
+          this.authSession = { userId: synced.id, mode: 'supabase', email: synced.email, loggedInAt: new Date().toISOString() };
+          this._saveAuthSession(this.authSession);
+          // Pull latest cloud data (or initialize cloud table if empty)
+          await this.pullFromCloud({ silent: true });
+          const finalUser = this.engine.getCurrentUser();
+          if (!deferEmit) this._emit();
+          return finalUser;
+        } catch (sbErr) {
+          // Automatic fallback: allow signing into active local accounts (e.g. master@istock.id / staff)
+          const hasLocalPass = this.engine.state.users.some(
+            (u) => (u.email || '').toLowerCase() === cleanEmail && u.isActive && u.passwordHash && u.passwordSalt
+          );
+          if (!hasLocalPass) {
+            throw sbErr;
+          }
+          const localUser = this.engine.authenticateUser(email, password);
+          this.authSession = { userId: localUser.id, mode: 'local', email: localUser.email, loggedInAt: new Date().toISOString() };
+          this._saveAuthSession(this.authSession);
+          if (!deferEmit) this._emit();
+          return localUser;
+        }
       }
 
       const user = this.engine.authenticateUser(email, password);
@@ -197,10 +215,11 @@ class AppStore {
     }
   }
 
-  async register({ displayName, email, password, role = 'staff', storeIds = [] }, { deferEmit = false } = {}) {
+  async register({ displayName, email, password, role = 'staff', storeIds = [] }, { deferEmit = false, authMode = 'auto' } = {}) {
     this._suppressEmit = Boolean(deferEmit);
     try {
-      if (supabaseAdapter.isSupabaseMode()) {
+      const useCloud = authMode !== 'local' && supabaseAdapter.isSupabaseMode();
+      if (useCloud) {
         await supabaseAdapter.signUp({ email, password, displayName, role, storeIds });
         let sbSession;
         try {

@@ -8,6 +8,7 @@ import { supabaseAdapter } from '../services/supabaseAdapter.js';
 import { UNSOLD_UNIT_STATUSES } from '../services/engine.js';
 
 let authTab = 'login';
+let authScopeOverride = null; // null | 'local' | 'cloud'
 
 export function playAuthLoadingTransition({ user, businessName }) {
   return new Promise((resolve) => {
@@ -80,10 +81,10 @@ export function playAuthLoadingTransition({ user, businessName }) {
 
 export function renderLoginPage(root, engine) {
   const isSupabase = supabaseAdapter.isSupabaseMode();
+  const effectiveScope = isSupabase ? (authScopeOverride || 'cloud') : 'local';
+  const isLocalAuth = effectiveScope === 'local';
   const stores = engine.state.stores.filter((s) => s.isActive);
-  const demoUsers = !isSupabase && engine.state.isDemo
-    ? engine.state.users.filter((u) => u.isActive && u.email)
-    : [];
+  const localUsers = engine.state.users.filter((u) => u.isActive && u.email && u.passwordHash);
 
   const cleanBizName = String(engine.state.business.name || 'iStock Indonesia').replace(/\s*\(Demo\)\s*/gi, '').trim() || engine.state.business.name;
   const activeStockCount = engine.state.inventoryUnits.filter((u) => UNSOLD_UNIT_STATUSES.includes(u.status)).length;
@@ -183,7 +184,11 @@ export function renderLoginPage(root, engine) {
               authTab === 'login'
                 ? `<div class="auth-card-head">
                     <h2>Masuk ke ${escapeHTML(cleanBizName)}</h2>
-                    <p>Gunakan email dan password akun ${isSupabase ? 'Supabase' : 'Anda'} untuk melanjutkan.</p>
+                    <p>${
+                      isLocalAuth
+                        ? 'Gunakan email dan password akun lokal Anda untuk melanjutkan.'
+                        : 'Gunakan email dan password akun Supabase (atau akun lokal) untuk melanjutkan.'
+                    }</p>
                   </div>
 
                   <form id="login-form" class="auth-form">
@@ -210,7 +215,7 @@ export function renderLoginPage(root, engine) {
                   </form>`
                 : `<div class="auth-card-head">
                     <h2>Daftar Akun Baru</h2>
-                    <p>Buat akun ${isSupabase ? 'Supabase Auth' : 'baru'} dan tentukan peran akses cabang.</p>
+                    <p>Buat akun ${isLocalAuth ? 'lokal baru' : 'Supabase Auth'} dan tentukan peran akses cabang.</p>
                   </div>
 
                   <form id="register-form" class="auth-form">
@@ -271,19 +276,24 @@ export function renderLoginPage(root, engine) {
           ${
             isSupabase
               ? `<div class="auth-meta-strip">
-                  <span>Terhubung ke <strong>Supabase Cloud</strong></span>
-                  ${authTab === 'login' ? `<button type="button" class="auth-meta-btn" data-auth-tab="register">Buat Akun Baru</button>` : ''}
+                  <span>Mode: <strong>${isLocalAuth ? 'Login Lokal' : 'Supabase Cloud'}</strong></span>
+                  <button type="button" class="auth-meta-btn" id="toggle-auth-scope">
+                    ${isLocalAuth ? 'Pakai Supabase Cloud' : 'Login Mode Lokal'}
+                  </button>
                 </div>`
-              : demoUsers.length > 0 && authTab === 'login'
-                ? `<div class="auth-meta-strip">
-                    <span>Akun lokal tersedia:</span>
-                    ${demoUsers
-                      .map(
-                        (u) => `<button type="button" class="auth-meta-btn" data-fill-email="${escapeHTML(u.email)}">${u.role === 'owner' ? 'Master' : escapeHTML(u.displayName.split(' ')[0])}</button>`
-                      )
-                      .join('')}
-                  </div>`
-                : ''
+              : ''
+          }
+          ${
+            authTab === 'login' && localUsers.length > 0 && (isLocalAuth || !isSupabase)
+              ? `<div class="auth-meta-strip">
+                  <span>Akun lokal tersedia:</span>
+                  ${localUsers
+                    .map(
+                      (u) => `<button type="button" class="auth-meta-btn" data-fill-email="${escapeHTML(u.email)}">${u.role === 'owner' ? 'Master' : escapeHTML(u.displayName.split(' ')[0])}</button>`
+                    )
+                    .join('')}
+                </div>`
+              : ''
           }
 
           <div class="auth-right-foot">
@@ -294,6 +304,11 @@ export function renderLoginPage(root, engine) {
       </section>
     </div>
   `;
+
+  root.querySelector('#toggle-auth-scope')?.addEventListener('click', () => {
+    authScopeOverride = isLocalAuth ? 'cloud' : 'local';
+    renderLoginPage(root, engine);
+  });
 
   root.querySelectorAll('[data-auth-tab]').forEach((btn) => {
     btn.addEventListener('click', () => {
@@ -340,7 +355,10 @@ export function renderLoginPage(root, engine) {
       btn.innerHTML = `<span class="btn-spinner"></span><span>Memverifikasi...</span>`;
     }
     try {
-      const user = await appStore.login(fd.get('email'), fd.get('password'), { deferEmit: true });
+      const user = await appStore.login(fd.get('email'), fd.get('password'), {
+        deferEmit: true,
+        authMode: effectiveScope === 'local' ? 'local' : 'auto',
+      });
       await playAuthLoadingTransition({ user, businessName: engine.state.business.name });
       appStore.commitAuthView();
     } catch (err) {
@@ -370,7 +388,10 @@ export function renderLoginPage(root, engine) {
           role: fd.get('role'),
           storeIds: fd.getAll('storeIds'),
         },
-        { deferEmit: true }
+        {
+          deferEmit: true,
+          authMode: effectiveScope === 'local' ? 'local' : 'auto',
+        }
       );
       await playAuthLoadingTransition({ user, businessName: engine.state.business.name });
       appStore.commitAuthView();
