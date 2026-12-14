@@ -39,6 +39,10 @@ function getStorageOptions(engine) {
   return [...new Set([...(engine.state.storageOptions || []), ...(engine.state.inventoryUnits || []).map((u) => u.storage).filter(Boolean)])];
 }
 
+function getOriginOptions(engine) {
+  return [...new Set([...(engine.state.unitOrigins || []), ...(engine.state.inventoryUnits || []).map((u) => u.originType).filter(Boolean)])];
+}
+
 const salesFilter = {
   viewTab: 'active', // 'active' | 'draft' | 'archive'
   search: '',
@@ -582,6 +586,15 @@ export function openCreateSaleModal(engine, preselectUnitId = null, defaultBarte
                 })}
               </div>
               <div class="form-field">
+                <label>Jenis / Asal Unit (iBox / Inter / Cukai)</label>
+                <select class="input" name="tiOriginType">
+                  <option value="">-- Pilih Jenis Unit --</option>
+                  ${getOriginOptions(engine)
+                    .map((og) => `<option value="${escapeHTML(og)}" ${(existingDraft?.tradeIn?.originType || '') === og ? 'selected' : ''}>${escapeHTML(og)}</option>`)
+                    .join('')}
+                </select>
+              </div>
+              <div class="form-field">
                 <label>IMEI 1 Masuk (4 Digit) <span class="req">*</span></label>
                 <input class="input mono" name="tiImei1" id="ti-imei1" maxlength="4" inputmode="numeric" value="${escapeHTML(existingDraft?.tradeIn?.imei1 || '')}" placeholder="4 digit angka" />
               </div>
@@ -895,6 +908,7 @@ export function openCreateSaleModal(engine, preselectUnitId = null, defaultBarte
                 modelName: fd.get('tiModelName'),
                 storage: fd.get('tiStorage'),
                 color: fd.get('tiColor'),
+                originType: fd.get('tiOriginType') || '',
                 imei1: fd.get('tiImei1'),
                 imei2: fd.get('tiImei2'),
                 status: fd.get('tiStatus'),
@@ -988,6 +1002,7 @@ export function openCreateSaleModal(engine, preselectUnitId = null, defaultBarte
                     modelName: fd.get('tiModelName'),
                     storage: fd.get('tiStorage'),
                     color: fd.get('tiColor'),
+                    originType: fd.get('tiOriginType') || '',
                     imei1: fd.get('tiImei1'),
                     imei2: fd.get('tiImei2'),
                     status: fd.get('tiStatus'),

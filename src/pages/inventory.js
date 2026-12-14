@@ -746,13 +746,11 @@ function openEditUnitModal(unitId, engine) {
             </select>
           </div>
           <div class="form-field">
-            <label>Jenis / Asal Unit (Inter / iBox / Cukai)</label>
-            ${renderCombobox({
-              name: 'originType',
-              value: u.originType || '',
-              placeholder: 'Pilih jenis unit...',
-              options: originOptions,
-            })}
+            <label>Jenis / Asal Unit (iBox / Inter / Cukai)</label>
+            <select class="input" name="originType">
+              <option value="">-- Pilih Jenis Unit --</option>
+              ${originOptions.map((og) => `<option value="${escapeHTML(og)}" ${(u.originType || '') === og ? 'selected' : ''}>${escapeHTML(og)}</option>`).join('')}
+            </select>
           </div>
           <div class="form-field">
             <label>Warna <span class="req">*</span></label>
@@ -959,13 +957,16 @@ function openReceiveUnitModal(engine, navigate) {
             </div>
             <div class="form-field">
               <label>Jenis / Asal Unit (iBox / Inter / Cukai) <span class="req">*</span></label>
-              ${renderCombobox({
-                name: 'originType',
-                value: originOptions[0] || '',
-                placeholder: 'Pilih iBox / Inter / Cukai...',
-                options: originOptions,
-                required: true,
-              })}
+              <select class="input" name="originType" required>
+                ${
+                  originOptions.length > 0
+                    ? originOptions
+                        .map((og, idx) => `<option value="${escapeHTML(og)}" ${idx === 0 ? 'selected' : ''}>${escapeHTML(og)}</option>`)
+                        .join('')
+                    : '<option value="">Belum ada pilihan — tambah di Pengaturan</option>'
+                }
+              </select>
+              <span class="field-hint">Pilihan dropdown dikelola di Pengaturan &rarr; Dropdown &amp; Asal Unit</span>
             </div>
             <div class="form-field">
               <label>Lokasi Cabang <span class="req">*</span></label>

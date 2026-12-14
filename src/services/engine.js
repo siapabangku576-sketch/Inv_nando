@@ -1669,6 +1669,7 @@ export class IStockEngine {
         modelName: tradeInVariant.modelName,
         storage: tradeInVariant.storage,
         color: tradeInVariant.color,
+        originType: String(tradeIn.originType || '').trim(),
         imei1: tradeInImei1,
         imei2: tradeInImei2,
         purchaseStoreId: unit.currentStoreId,
