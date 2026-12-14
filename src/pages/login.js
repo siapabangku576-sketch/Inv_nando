@@ -266,11 +266,28 @@ export function renderLoginPage(root, engine) {
           <div class="auth-right-foot">
             <img src="assets/img/daysheet-logo.png" alt="DaySheet" width="18" height="18" />
             <span>Copyright &copy; ${new Date().getFullYear()} by <strong>daysheet.id</strong></span>
+            <span>·</span>
+            <button type="button" id="btn-clear-browser-cache" style="border:none;background:transparent;color:var(--primary);font:inherit;font-weight:600;cursor:pointer;padding:0;text-decoration:underline;">Bersihkan Cache</button>
           </div>
         </div>
       </section>
     </div>
   `;
+
+  root.querySelector('#btn-clear-browser-cache')?.addEventListener('click', () => {
+    try {
+      localStorage.removeItem('istock_env_config_v1');
+      localStorage.removeItem('istock_supabase_session_v1');
+      localStorage.removeItem('istock_auth_session_v1');
+      localStorage.removeItem('istock_state_v1');
+      localStorage.removeItem('istock_cache_epoch');
+      sessionStorage.clear();
+    } catch {
+      // ignore
+    }
+    showToast('Cache browser dibersihkan. Memuat ulang...');
+    setTimeout(() => window.location.reload(), 300);
+  });
 
   root.querySelectorAll('[data-auth-tab]').forEach((btn) => {
     btn.addEventListener('click', () => {

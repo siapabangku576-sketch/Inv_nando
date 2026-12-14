@@ -18,6 +18,8 @@ export function normalizeSupabaseUrl(raw) {
     .replace(/\/+$/, '');
 }
 
+let serverConfigLoaded = false;
+
 export async function initEnvConfig() {
   if (typeof window === 'undefined' || typeof fetch !== 'function') return getEnvConfig();
   try {
@@ -25,12 +27,21 @@ export async function initEnvConfig() {
     if (res.ok) {
       const cfg = await res.json();
       if (cfg && typeof cfg === 'object') {
+        serverConfigLoaded = true;
         serverDefaults = {
           ...serverDefaults,
           mode: cfg.mode === 'supabase' && cfg.supabaseUrl && cfg.supabaseAnonKey ? 'supabase' : 'local',
           supabaseUrl: normalizeSupabaseUrl(cfg.supabaseUrl || ''),
           supabaseAnonKey: String(cfg.supabaseAnonKey || '').trim(),
         };
+        // Keep browser env cache aligned with active server config so stale local overrides never break login
+        try {
+          if (typeof localStorage !== 'undefined' && serverDefaults.mode === 'supabase') {
+            localStorage.removeItem(ENV_STORAGE_KEY);
+          }
+        } catch {
+          // ignore
+        }
       }
     }
   } catch {
@@ -44,6 +55,10 @@ export function getEnvConfig() {
 
   if (typeof window !== 'undefined' && window.__ISTOCK_CONFIG__) {
     Object.assign(defaults, window.__ISTOCK_CONFIG__);
+  }
+
+  if (serverConfigLoaded && defaults.mode === 'supabase' && defaults.supabaseUrl && defaults.supabaseAnonKey) {
+    return defaults;
   }
 
   try {

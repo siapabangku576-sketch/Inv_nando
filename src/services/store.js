@@ -11,6 +11,8 @@ import { todayWIB } from '../utils/format.js';
 
 const STORAGE_KEY = 'istock_state_v1';
 const AUTH_SESSION_KEY = 'istock_auth_session_v1';
+const CACHE_EPOCH_KEY = 'istock_cache_epoch';
+const CACHE_EPOCH = '2026-12-14-v5';
 
 class AppStore {
   constructor() {
@@ -25,6 +27,18 @@ class AppStore {
   }
 
   init() {
+    // One-time cleanup of stale auth/env browser cache when app build upgrades
+    try {
+      if (typeof localStorage !== 'undefined' && localStorage.getItem(CACHE_EPOCH_KEY) !== CACHE_EPOCH) {
+        localStorage.removeItem('istock_env_config_v1');
+        localStorage.removeItem('istock_supabase_session_v1');
+        localStorage.removeItem(AUTH_SESSION_KEY);
+        localStorage.setItem(CACHE_EPOCH_KEY, CACHE_EPOCH);
+      }
+    } catch {
+      // ignore
+    }
+
     let loaded = null;
     let migratedFromLegacy = false;
     try {
