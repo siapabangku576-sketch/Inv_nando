@@ -189,6 +189,23 @@ export class IStockEngine {
     if (typeof this.state.sequences.stockOpname !== 'number') this.state.sequences.stockOpname = this.state.stockOpnames.length;
     if (typeof this.state.sequences.barter !== 'number') this.state.sequences.barter = this.state.barters.length;
     if (typeof this.state.sequences.reseller !== 'number') this.state.sequences.reseller = this.state.resellerOrders.length;
+    // Ensure staff/admin accounts always have operational edit/delete permissions (without exposing cost/finance)
+    for (const u of this.state.users) {
+      if (u && u.role !== 'owner') {
+        u.permissions = {
+          viewCost: false,
+          confirmSettlement: false,
+          transferBalance: false,
+          manageExpenses: false,
+          viewReports: false,
+          manageSettings: false,
+          ...(u.permissions || {}),
+          manageInventory: true,
+          manageSales: true,
+          performOpname: true,
+        };
+      }
+    }
     return this.state;
   }
 
@@ -280,7 +297,7 @@ export class IStockEngine {
                 confirmSettlement: false,
                 transferBalance: false,
                 manageExpenses: false,
-                manageInventory: false,
+                manageInventory: true,
                 manageSales: true,
                 performOpname: true,
                 viewReports: false,
@@ -348,7 +365,7 @@ export class IStockEngine {
               confirmSettlement: false,
               transferBalance: false,
               manageExpenses: false,
-              manageInventory: false,
+              manageInventory: true,
               manageSales: true,
               performOpname: true,
               viewReports: false,
@@ -1028,7 +1045,7 @@ export class IStockEngine {
         confirmSettlement: false,
         transferBalance: false,
         manageExpenses: false,
-        manageInventory: false,
+        manageInventory: true,
         manageSales: true,
         performOpname: true,
         viewReports: false,
@@ -1097,7 +1114,7 @@ export class IStockEngine {
           confirmSettlement: false,
           transferBalance: false,
           manageExpenses: false,
-          manageInventory: false,
+          manageInventory: true,
           manageSales: true,
           performOpname: true,
           viewReports: false,
@@ -1119,6 +1136,12 @@ export class IStockEngine {
     if (patch.isActive !== undefined) {
       if (user.id === this.state.currentUserId && !patch.isActive) {
         throw new Error('Tidak dapat menonaktifkan pengguna yang sedang aktif');
+      }
+      if (user.role === 'owner' && !patch.isActive) {
+        const otherActiveOwners = this.state.users.filter((u) => u.role === 'owner' && u.isActive && u.id !== userId);
+        if (otherActiveOwners.length === 0) {
+          throw new Error('Minimal harus ada 1 akun Master aktif di sistem');
+        }
       }
       user.isActive = Boolean(patch.isActive);
     }
@@ -1243,6 +1266,9 @@ export class IStockEngine {
     idempotencyKey = null,
   }) {
     this._assertPermission('manageInventory', 'Anda tidak memiliki izin mencatat barang masuk');
+    if (!this.isMaster()) {
+      throw new Error('Hanya Master yang dapat mencatat pembelian barang masuk');
+    }
     this._assertStoreAccess(storeId);
     this._assertDate(receivedDate, 'Tanggal masuk');
     this._assertIntegerAmount(purchasePrice, 'Harga beli');
@@ -1415,8 +1441,9 @@ export class IStockEngine {
     }
     if (patch.photoDataUrl !== undefined) unit.photoDataUrl = patch.photoDataUrl;
 
-    // Allow editing financial purchase fields for regular purchased units (not barter trade-in units)
+    // Allow editing financial purchase fields for regular purchased units (Master only, not barter trade-in units)
     const finChanged =
+      this.isMaster() &&
       !unit.sourceSaleId &&
       (patch.purchasePrice !== undefined ||
         patch.purchaseAccountId !== undefined ||

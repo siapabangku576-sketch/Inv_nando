@@ -913,4 +913,83 @@ describe('iStock Acceptance Criteria & Double-Entry Reconciliation', () => {
     assert.equal(bs.ekuitas.modalDisetor, 22_000_000); // 20jt opening + 2jt extra capital
     assert.equal(bs.ekuitas.prive, 0); // 5jt borrowed - 5jt repaid = 0!
   });
+
+  it('15. Admin/Karyawan can edit & delete Stock Opname, Sales, and branch Units (without accessing purchase cost)', () => {
+    const { engine, storeA, pmTransfer, pltDirect, accMain } = createBasicBusiness();
+    const staff = engine.addUser({
+      displayName: 'Admin Cabang A',
+      email: 'admin.a@istock.id',
+      password: 'password123',
+      role: 'staff',
+      storeIds: [storeA.id],
+    });
+    const u1 = engine.receiveUnit({
+      receivedDate: '2026-12-02',
+      modelName: 'iPhone 15 Pro',
+      storage: '256 GB',
+      color: 'Natural Titanium',
+      imei1: '7701',
+      storeId: storeA.id,
+      purchasePrice: 14_000_000,
+      purchaseMethodId: pmTransfer.id,
+      purchaseAccountId: accMain.id,
+    });
+
+    // Switch to Admin/Karyawan
+    engine.authenticateUser('admin.a@istock.id', 'password123');
+    assert.equal(engine.isMaster(), false);
+    assert.equal(staff.permissions.manageInventory, true);
+    assert.equal(staff.permissions.viewCost, false);
+
+    // Admin CANNOT buy/receive new stock (Master only)
+    assert.throws(
+      () =>
+        engine.receiveUnit({
+          receivedDate: '2026-12-03',
+          modelName: 'iPhone 15',
+          storage: '128 GB',
+          color: 'Black',
+          imei1: '7702',
+          storeId: storeA.id,
+          purchasePrice: 10_000_000,
+          purchaseMethodId: pmTransfer.id,
+          purchaseAccountId: accMain.id,
+        }),
+      /Hanya Master/i
+    );
+
+    // Admin CAN edit unit operational details & status (purchasePrice stays protected)
+    engine.editAvailableUnit(u1.id, { conditionGrade: 'Like New', purchasePrice: 1_000_000 });
+    assert.equal(engine.state.inventoryUnits.find((u) => u.id === u1.id).conditionGrade, 'Like New');
+    assert.equal(engine.state.inventoryUnits.find((u) => u.id === u1.id).purchasePrice, 14_000_000);
+
+    // Admin CAN create, finalize, reopen, edit info, and delete Stock Opname
+    const so = engine.createStockOpname({ storeId: storeA.id, opnameDate: '2026-12-03', auditorName: 'Admin A' });
+    engine.scanOpnameImei(so.id, '7701');
+    engine.finalizeStockOpname(so.id);
+    engine.reopenStockOpname(so.id);
+    engine.updateStockOpname(so.id, { notes: 'Revisi hasil SO' });
+    assert.equal(engine.state.stockOpnames.find((x) => x.id === so.id).notes, 'Revisi hasil SO');
+    engine.deleteStockOpname(so.id);
+    assert.equal(engine.state.stockOpnames.length, 0);
+
+    // Admin CAN create, edit, and delete Sales in their branch
+    const sale = engine.createSale({
+      unitId: u1.id,
+      saleDate: '2026-12-04',
+      customerName: 'Pelanggan 1',
+      salePrice: 16_000_000,
+      platformId: pltDirect.id,
+      initialPaymentAmount: 16_000_000,
+      paymentMethodId: pmTransfer.id,
+      targetAccountId: accMain.id,
+      requiresSettlement: false,
+    });
+    engine.updateSale(sale.id, { customerName: 'Pelanggan 1 Revisi' });
+    assert.equal(engine.state.sales.find((s) => s.id === sale.id).customerName, 'Pelanggan 1 Revisi');
+    engine.deleteSale(sale.id);
+    assert.equal(engine.state.sales.length, 0);
+    assert.equal(engine.state.inventoryUnits.find((u) => u.id === u1.id).status, 'AVAILABLE');
+    assert.equal(engine.getBalanceSheet('2026-12-31').selisihNeraca, 0);
+  });
 });

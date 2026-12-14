@@ -167,9 +167,9 @@ function renderOpnameList(container, ctx) {
                         </td>
                         <td class="col-actions">
                           <div class="action-group">
-                            <button type="button" class="act-btn act-primary" data-so-open="${o.id}">${o.status === 'DRAFT' ? 'Lanjutkan Cek' : 'Lihat Hasil'}</button>
+                            <button type="button" class="act-btn act-primary" data-so-open="${o.id}">${o.status === 'DRAFT' ? 'Lanjutkan Cek' : 'Lihat / Edit Hasil'}</button>
                             ${
-                              isMaster
+                              canManage
                                 ? `<button type="button" class="act-btn act-icon act-edit" data-so-edit="${o.id}" title="Edit Info SO">${icon('edit', 14)}</button>
                                    <button type="button" class="act-btn act-icon act-danger" data-so-del="${o.id}" title="Hapus SO">${icon('trash', 14)}</button>`
                                 : ''
@@ -359,13 +359,15 @@ function renderOpnameWorkspace(container, ctx, opname) {
       </div>
 
       <div class="no-print" style="display:flex;gap:8px;flex-wrap:wrap;">
+        <button type="button" class="btn btn-secondary btn-sm" id="so-edit-info-btn">${icon('edit', 14)} Edit Info SO</button>
         <button type="button" class="btn btn-secondary btn-sm" id="so-export-csv">${icon('download', 14)} CSV</button>
         <button type="button" class="btn btn-secondary btn-sm" id="so-print">${icon('printer', 14)} Cetak Berita Acara</button>
         ${
           isDraft
             ? `<button type="button" class="btn btn-success btn-sm" id="so-finalize">${icon('checkCircle', 14)} Selesaikan SO</button>`
-            : `<button type="button" class="btn btn-secondary btn-sm" id="so-reopen">${icon('undo', 14)} Buka Kembali (Edit)</button>`
+            : `<button type="button" class="btn btn-primary btn-sm" id="so-reopen">${icon('undo', 14)} Buka Kembali (Edit Hasil)</button>`
         }
+        <button type="button" class="btn btn-danger btn-sm" id="so-delete-btn">${icon('trash', 14)} Hapus SO</button>
       </div>
     </div>
 
@@ -582,6 +584,22 @@ function renderOpnameWorkspace(container, ctx, opname) {
       onConfirm: () => {
         engine.finalizeStockOpname(opname.id, { markUncheckedAsMissing: true, syncPhysicalStatus: true });
         showToast(`Stock Opname ${opname.soNumber} selesai dan berita acara tersimpan!`);
+      },
+    });
+  });
+  container.querySelector('#so-edit-info-btn')?.addEventListener('click', () => {
+    openEditOpnameModal(opname.id, engine);
+  });
+  container.querySelector('#so-delete-btn')?.addEventListener('click', () => {
+    openConfirmDialog({
+      title: `Hapus Sesi ${opname.soNumber}?`,
+      message: 'Data audit Stock Opname ini akan dihapus permanen (tidak menghapus stok unit inventory).',
+      confirmLabel: 'Ya, Hapus',
+      danger: true,
+      onConfirm: () => {
+        engine.deleteStockOpname(opname.id);
+        soView.activeOpnameId = null;
+        showToast(`Sesi ${opname.soNumber} berhasil dihapus`);
       },
     });
   });

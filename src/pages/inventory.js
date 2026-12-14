@@ -66,7 +66,8 @@ const movSort = { key: 'date', dir: 'desc' };
 export function renderInventoryPage(container, ctx) {
   const { engine, subPage = 'list', navigate } = ctx;
   const activeTab = subPage === 'movements' ? 'movements' : subPage === 'receive' ? 'receive' : 'list';
-  const canManage = engine.isMaster() && engine.hasPermission('manageInventory');
+  const canReceive = engine.isMaster() && engine.hasPermission('manageInventory');
+  const canManage = engine.hasPermission('manageInventory');
 
   // Dedicated Barang Masuk Screen (never auto-pops modal on sidebar click!)
   if (activeTab === 'receive') {
@@ -87,7 +88,7 @@ export function renderInventoryPage(container, ctx) {
       ${
         canManage
           ? `<div style="display:flex;gap:8px;flex-wrap:wrap;">
-              <button type="button" class="btn btn-primary btn-sm" id="inv-top-receive">${icon('plus', 14)} Barang Masuk</button>
+              ${canReceive ? `<button type="button" class="btn btn-primary btn-sm" id="inv-top-receive">${icon('plus', 14)} Barang Masuk</button>` : ''}
               <button type="button" class="btn btn-secondary btn-sm" id="inv-top-move">${icon('truck', 14)} Pindahkan Unit</button>
             </div>`
           : ''
@@ -115,7 +116,8 @@ function renderReceiveScreen(container, ctx) {
   const user = engine.getCurrentUser();
   const isMaster = engine.isMaster(user);
   const canViewCost = isMaster && engine.hasPermission('viewCost');
-  const canManage = isMaster && engine.hasPermission('manageInventory');
+  const canManage = engine.hasPermission('manageInventory');
+  const canReceive = isMaster && engine.hasPermission('manageInventory');
   const storeName = (id) => engine.state.stores.find((s) => s.id === id)?.name || '-';
   const methodName = (id) => engine.state.paymentMethods.find((m) => m.id === id)?.name || '-';
   const accName = (id) => engine.state.accounts.find((a) => a.id === id)?.name || '-';
@@ -206,7 +208,7 @@ function renderReceiveScreen(container, ctx) {
             <input type="search" id="rcv-screen-search" placeholder="Cari model, warna, IMEI..." value="${escapeHTML(viewState.receiveSearch)}" />
           </div>
           ${
-            canManage
+            canReceive
               ? `<button type="button" class="btn btn-primary" id="rcv-open-modal-btn">${icon('plus', 15)} Input Barang Masuk</button>`
               : ''
           }
@@ -330,7 +332,8 @@ function renderUnitListTab(container, ctx) {
   const user = engine.getCurrentUser();
   const isMaster = engine.isMaster(user);
   const canViewCost = isMaster && engine.hasPermission('viewCost');
-  const canManage = isMaster && engine.hasPermission('manageInventory');
+  const canManage = engine.hasPermission('manageInventory');
+  const canReceive = isMaster && engine.hasPermission('manageInventory');
   const maskSensitive = false;
 
   const accessibleUnits = engine.state.inventoryUnits.filter((u) => {
@@ -447,7 +450,7 @@ function renderUnitListTab(container, ctx) {
             </select>
           </div>
           ${
-            canManage
+            canReceive
               ? `<button type="button" class="btn btn-primary" id="inv-btn-add">${icon('plus', 15)} Barang Masuk</button>`
               : ''
           }

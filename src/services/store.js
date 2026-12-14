@@ -34,6 +34,7 @@ class AppStore {
       pendingCount: 0,
       requests: [],
       loaded: false,
+      attempted: false,
       loading: false,
       error: '',
     };
@@ -346,9 +347,19 @@ class AppStore {
     }
   }
 
-  async refreshMasterApprovals({ silent = false } = {}) {
+  async refreshMasterApprovals({ silent = false, force = false } = {}) {
     const cur = this.engine?.getCurrentUser?.();
     if (!cur || !this.engine.isMaster(cur)) return this.masterApprovals;
+    if (this.masterApprovals.loading && !force) return this.masterApprovals;
+
+    const prevSig = JSON.stringify({
+      reg: this.approvalPolicy.registrationEnabled,
+      pw: this.approvalPolicy.requirePasswordApproval,
+      cnt: this.masterApprovals.pendingCount,
+      err: this.masterApprovals.error,
+      ids: (this.masterApprovals.requests || []).map((r) => `${r.id}:${r.status}`).join(','),
+    });
+
     this.masterApprovals.loading = true;
     this.masterApprovals.error = '';
     try {
@@ -366,15 +377,32 @@ class AppStore {
         pendingCount: Number(res?.pendingCount || 0),
         requests: Array.isArray(res?.requests) ? res.requests : [],
         loaded: true,
+        attempted: true,
         loading: false,
         error: '',
       };
-      if (!silent) this._emit();
+      const nextSig = JSON.stringify({
+        reg: this.approvalPolicy.registrationEnabled,
+        pw: this.approvalPolicy.requirePasswordApproval,
+        cnt: this.masterApprovals.pendingCount,
+        err: '',
+        ids: this.masterApprovals.requests.map((r) => `${r.id}:${r.status}`).join(','),
+      });
+      if (!silent && (force || prevSig !== nextSig)) this._emit();
       return this.masterApprovals;
     } catch (err) {
+      const errMsg = err.message || 'Gagal memuat antrean persetujuan.';
       this.masterApprovals.loading = false;
-      this.masterApprovals.error = err.message || 'Gagal memuat antrean persetujuan.';
-      if (!silent) this._emit();
+      this.masterApprovals.attempted = true;
+      this.masterApprovals.error = errMsg;
+      const nextSig = JSON.stringify({
+        reg: this.approvalPolicy.registrationEnabled,
+        pw: this.approvalPolicy.requirePasswordApproval,
+        cnt: this.masterApprovals.pendingCount,
+        err: errMsg,
+        ids: (this.masterApprovals.requests || []).map((r) => `${r.id}:${r.status}`).join(','),
+      });
+      if (!silent && (force || prevSig !== nextSig)) this._emit();
       return this.masterApprovals;
     }
   }
@@ -604,6 +632,14 @@ class AppStore {
     if (supabaseAdapter.isSupabaseMode()) {
       await supabaseAdapter.signOut();
     }
+    this.masterApprovals = {
+      pendingCount: 0,
+      requests: [],
+      loaded: false,
+      attempted: false,
+      loading: false,
+      error: '',
+    };
     this.authSession = null;
     this._saveAuthSession(null);
     this._emit();

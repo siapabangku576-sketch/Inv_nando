@@ -90,13 +90,19 @@ export class SupabaseAdapter {
     return msg || `Permintaan gagal diproses (HTTP ${status}).`;
   }
 
-  async _request(path, { method = 'GET', body = null, token = null, extraHeaders = {} } = {}) {
+  async _request(path, { method = 'GET', body = null, token = null, extraHeaders = {}, _retried = false } = {}) {
     const cfg = this._config();
     const res = await fetch(`${cfg.url}${path}`, {
       method,
       headers: this._headers({ token, extra: extraHeaders }),
       body: body !== null ? JSON.stringify(body) : undefined,
     });
+    if (res.status === 401 && token && !_retried && !path.startsWith('/auth/v1/token')) {
+      const refreshed = await this.refreshSession();
+      if (refreshed?.accessToken) {
+        return this._request(path, { method, body, token: refreshed.accessToken, extraHeaders, _retried: true });
+      }
+    }
     const text = await res.text();
     let json = null;
     try {
@@ -399,12 +405,43 @@ export class SupabaseAdapter {
     return headers;
   }
 
-  async _bridgeRequest(url, { method = 'GET', body = null } = {}) {
+  async refreshSession() {
+    const session = this.getStoredSession();
+    if (!session?.refreshToken || !this.isSupabaseMode()) return null;
+    try {
+      const cfg = this._config();
+      const res = await fetch(`${cfg.url}/auth/v1/token?grant_type=refresh_token`, {
+        method: 'POST',
+        headers: { apikey: cfg.anonKey, 'Content-Type': 'application/json' },
+        body: JSON.stringify({ refresh_token: session.refreshToken }),
+      });
+      if (!res.ok) return null;
+      const data = await res.json().catch(() => null);
+      if (!data?.access_token) return null;
+      const nextSession = {
+        ...session,
+        accessToken: data.access_token,
+        refreshToken: data.refresh_token || session.refreshToken,
+      };
+      this.saveSession(nextSession);
+      return nextSession;
+    } catch {
+      return null;
+    }
+  }
+
+  async _bridgeRequest(url, { method = 'GET', body = null, _retried = false } = {}) {
     const res = await fetch(url, {
       method,
       headers: this._bridgeHeaders(),
       body: body !== null ? JSON.stringify(body) : undefined,
     });
+    if (res.status === 401 && !_retried) {
+      const refreshed = await this.refreshSession();
+      if (refreshed?.accessToken) {
+        return this._bridgeRequest(url, { method, body, _retried: true });
+      }
+    }
     const json = await res.json().catch(() => ({}));
     if (!res.ok) {
       const err = new Error(json.error || `Permintaan gagal diproses (HTTP ${res.status}).`);

@@ -62,6 +62,7 @@ export function renderSalesPage(container, ctx) {
   const { engine, filters, subPage, params } = ctx;
   const user = engine.getCurrentUser();
   const isMaster = engine.isMaster(user);
+  const canManageSales = isMaster || engine.hasPermission('manageSales');
   const canViewCost = isMaster && engine.hasPermission('viewCost');
 
   const report = engine.getSalesReport({
@@ -340,13 +341,13 @@ export function renderSalesPage(container, ctx) {
                                   : ''
                               }
                               ${
-                                !isRev && isMaster
+                                !isRev && canManageSales
                                   ? `<button type="button" class="act-btn act-icon act-edit" data-sale-edit="${r.sale.id}" title="Edit Penjualan">${icon('edit', 14)}</button>
                                      <button type="button" class="act-btn act-icon act-warn" data-sale-reverse="${r.sale.id}" title="Retur / Batalkan">${icon('undo', 14)}</button>`
                                   : ''
                               }
                               ${
-                                isMaster
+                                canManageSales
                                   ? `<button type="button" class="act-btn act-icon act-danger" data-sale-delete="${r.sale.id}" title="Hapus Transaksi">${icon('trash', 14)}</button>`
                                   : ''
                               }
@@ -470,6 +471,7 @@ export function renderSalesPage(container, ctx) {
 export function openCreateSaleModal(engine, preselectUnitId = null, defaultBarter = false, existingDraft = null) {
   const user = engine.getCurrentUser();
   const isMaster = engine.isMaster(user);
+  const canManageSales = isMaster || engine.hasPermission('manageSales');
   const canViewCost = isMaster && engine.hasPermission('viewCost');
   // ONLY units with status AVAILABLE (Siap Jual) appear!
   const readyUnits = engine.state.inventoryUnits.filter(

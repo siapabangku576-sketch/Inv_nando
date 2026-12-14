@@ -1383,7 +1383,7 @@ function renderUsersTab(container, engine) {
   const masterUsers = engine.state.users.filter((u) => u.role === 'owner');
   const staffUsers = engine.state.users.filter((u) => u.role !== 'owner');
 
-  if (!appStore.masterApprovals.loaded && !appStore.masterApprovals.loading) {
+  if (!appStore.masterApprovals.attempted && !appStore.masterApprovals.loading) {
     appStore.refreshMasterApprovals({ silent: false });
   }
 
@@ -1692,8 +1692,12 @@ function renderUsersTab(container, engine) {
   container.querySelector('#btn-refresh-approvals')?.addEventListener('click', async (e) => {
     const btn = e.currentTarget;
     btn.disabled = true;
-    await appStore.refreshMasterApprovals({ silent: false });
-    showToast('Daftar pengajuan persetujuan diperbarui');
+    await appStore.refreshMasterApprovals({ silent: false, force: true });
+    if (appStore.masterApprovals.error) {
+      showToast(appStore.masterApprovals.error, 'error');
+    } else {
+      showToast('Daftar pengajuan persetujuan diperbarui');
+    }
   });
 
   container.querySelectorAll('[data-approve-req]').forEach((btn) => {
@@ -2004,7 +2008,9 @@ function renderUsersTab(container, engine) {
       const u = engine.state.users.find((x) => x.id === btn.dataset.toggleUsr);
       if (!u) return;
       try {
-        engine.updateUser(u.id, { isActive: !u.isActive });
+        const nextActive = !u.isActive;
+        engine.updateUser(u.id, { isActive: nextActive });
+        showToast(`Akun "${u.displayName}" ${nextActive ? 'diaktifkan' : 'dinonaktifkan'}`);
       } catch (err) {
         showToast(err.message, 'error');
       }
