@@ -1,6 +1,7 @@
 {
   "$schema": "https://raw.githubusercontent.com/cloudflare/workers-sdk/main/packages/wrangler/config-schema.json",
   "name": "istock",
+  "account_id": "0b3b6096c0c1a8163473c69efdac9755",
   "main": "cloudflare/worker.js",
   "compatibility_date": "2026-04-01",
   "observability": {
