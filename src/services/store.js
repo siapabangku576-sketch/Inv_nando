@@ -147,7 +147,13 @@ class AppStore {
       const cloud = await supabaseAdapter.pullCloudState();
       if (cloud?.state && cloud.state.business && Array.isArray(cloud.state.journalEntries)) {
         const activeUid = this.authSession?.userId || this.engine.state.currentUserId;
+        const missingNewFields =
+          !Array.isArray(cloud.state.unitOrigins) ||
+          cloud.state.unitOrigins.length === 0 ||
+          !Array.isArray(cloud.state.storageOptions) ||
+          cloud.state.storageOptions.length === 0;
         this.engine.state = cloud.state;
+        this.engine.normalizeState();
         const needsCleanMigration = (this.engine.state.schemaVersion || 1) < 4;
         if (needsCleanMigration) {
           this.engine.clearDatabaseKeepSettings({ preserveOpeningFinance: !this.engine.state.isDemo });
@@ -165,7 +171,7 @@ class AppStore {
           this.engine.state.currentUserId = activeUid;
         }
         this._persist(this.engine.state);
-        if (needsCleanMigration) {
+        if (needsCleanMigration || missingNewFields) {
           await supabaseAdapter.pushCloudState(this.engine.state);
         }
         this.cloudSyncStatus = 'synced';

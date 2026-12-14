@@ -133,14 +133,47 @@ export function createEmptyState(overrides = {}) {
 export class IStockEngine {
   constructor(initialState = createEmptyState(), onChange = null) {
     this.state = structuredClone(initialState);
-    // Safe non-destructive migration for older saved states
-    if (!Array.isArray(this.state.stockOpnames)) this.state.stockOpnames = [];
-    if (!Array.isArray(this.state.savedContacts)) this.state.savedContacts = [];
-    if (!Array.isArray(this.state.barters)) this.state.barters = [];
-    if (!Array.isArray(this.state.resellerOrders)) this.state.resellerOrders = [];
-    if (!Array.isArray(this.state.resellerPjs)) this.state.resellerPjs = [];
-    if (!Array.isArray(this.state.resellerTippers)) this.state.resellerTippers = [];
-    if (!Array.isArray(this.state.resellerSuppliers)) this.state.resellerSuppliers = [];
+    this.normalizeState();
+    this.onChange = onChange;
+  }
+
+  normalizeState() {
+    // Safe non-destructive migration for older saved / cloud-pulled states
+    if (!this.state || typeof this.state !== 'object') {
+      this.state = createEmptyState();
+    }
+    const empty = createEmptyState();
+    const arrayFields = [
+      'stores',
+      'productModels',
+      'variants',
+      'paymentMethods',
+      'platforms',
+      'settlementRules',
+      'accounts',
+      'expenseCategories',
+      'users',
+      'inventoryUnits',
+      'stockMovements',
+      'sales',
+      'barters',
+      'payments',
+      'settlements',
+      'expenses',
+      'transfers',
+      'stockOpnames',
+      'resellerOrders',
+      'resellerPjs',
+      'resellerTippers',
+      'resellerSuppliers',
+      'savedContacts',
+      'coa',
+      'journalEntries',
+      'auditLogs',
+    ];
+    for (const k of arrayFields) {
+      if (!Array.isArray(this.state[k])) this.state[k] = empty[k] || [];
+    }
     if (!Array.isArray(this.state.unitOrigins) || this.state.unitOrigins.length === 0) {
       this.state.unitOrigins = ['iBox', 'Inter', 'Cukai'];
     }
@@ -148,15 +181,15 @@ export class IStockEngine {
       this.state.storageOptions = ['64 GB', '128 GB', '256 GB', '512 GB', '1 TB', '2 TB'];
     }
     if (!Array.isArray(this.state.iphoneColors) || this.state.iphoneColors.length === 0) {
-      this.state.iphoneColors = createEmptyState().iphoneColors;
+      this.state.iphoneColors = empty.iphoneColors;
     }
     if (this.state.openingFinance === undefined) this.state.openingFinance = null;
     if (!this.state.sequences) this.state.sequences = { sale: 0, barter: 0, payment: 0, stockOpname: 0, reseller: 0 };
-    if (typeof this.state.sequences.payment !== 'number') this.state.sequences.payment = this.state.payments?.length || 0;
+    if (typeof this.state.sequences.payment !== 'number') this.state.sequences.payment = this.state.payments.length;
     if (typeof this.state.sequences.stockOpname !== 'number') this.state.sequences.stockOpname = this.state.stockOpnames.length;
     if (typeof this.state.sequences.barter !== 'number') this.state.sequences.barter = this.state.barters.length;
     if (typeof this.state.sequences.reseller !== 'number') this.state.sequences.reseller = this.state.resellerOrders.length;
-    this.onChange = onChange;
+    return this.state;
   }
 
   _removeJournalsBySource(sourceId, sourceTypes = null) {
@@ -1246,6 +1279,7 @@ export class IStockEngine {
       throw new Error('Battery health harus antara 0 hingga 100%');
     }
 
+    if (!Array.isArray(this.state.unitOrigins)) this.state.unitOrigins = ['iBox', 'Inter', 'Cukai'];
     const cleanOrigin = String(originType || '').trim();
     if (cleanOrigin && !this.state.unitOrigins.some((x) => x.toLowerCase() === cleanOrigin.toLowerCase())) {
       this.state.unitOrigins.push(cleanOrigin);
@@ -1363,6 +1397,7 @@ export class IStockEngine {
 
     if (patch.description !== undefined) unit.description = String(patch.description).trim();
     if (patch.originType !== undefined) {
+      if (!Array.isArray(this.state.unitOrigins)) this.state.unitOrigins = ['iBox', 'Inter', 'Cukai'];
       const cleanOrigin = String(patch.originType || '').trim();
       unit.originType = cleanOrigin;
       if (cleanOrigin && !this.state.unitOrigins.some((x) => x.toLowerCase() === cleanOrigin.toLowerCase())) {
@@ -4351,6 +4386,7 @@ export class IStockEngine {
   // Master Dropdown: Asal / Jenis Unit (Inter, iBox, Cukai, dll.)
   addUnitOrigin(name) {
     this._assertPermission('manageSettings', 'Hanya Master yang dapat mengatur jenis/asal unit');
+    if (!Array.isArray(this.state.unitOrigins)) this.state.unitOrigins = [];
     const clean = String(name || '').trim();
     if (!clean) throw new Error('Nama jenis/asal unit wajib diisi');
     if (this.state.unitOrigins.some((x) => x.toLowerCase() === clean.toLowerCase())) {
@@ -4364,6 +4400,7 @@ export class IStockEngine {
 
   updateUnitOrigin(oldName, newName) {
     this._assertPermission('manageSettings', 'Hanya Master yang dapat mengubah jenis/asal unit');
+    if (!Array.isArray(this.state.unitOrigins)) this.state.unitOrigins = [];
     const clean = String(newName || '').trim();
     if (!clean) throw new Error('Nama jenis/asal unit wajib diisi');
     if (
@@ -4386,6 +4423,7 @@ export class IStockEngine {
 
   deleteUnitOrigin(name) {
     this._assertPermission('manageSettings', 'Hanya Master yang dapat menghapus jenis/asal unit');
+    if (!Array.isArray(this.state.unitOrigins)) this.state.unitOrigins = [];
     this.state.unitOrigins = this.state.unitOrigins.filter((x) => x !== name);
     this._logAudit('DELETE_UNIT_ORIGIN', 'unitOrigins', name, { name }, null);
     this._notify();
@@ -4395,6 +4433,7 @@ export class IStockEngine {
   // Master Dropdown: Kapasitas Internal (Storage)
   addStorageOption(name) {
     this._assertPermission('manageSettings', 'Hanya Master yang dapat mengatur kapasitas internal');
+    if (!Array.isArray(this.state.storageOptions)) this.state.storageOptions = [];
     const clean = String(name || '').trim();
     if (!clean) throw new Error('Nama kapasitas internal wajib diisi');
     if (this.state.storageOptions.some((x) => x.toLowerCase() === clean.toLowerCase())) {
@@ -4408,6 +4447,7 @@ export class IStockEngine {
 
   updateStorageOption(oldName, newName) {
     this._assertPermission('manageSettings', 'Hanya Master yang dapat mengubah kapasitas internal');
+    if (!Array.isArray(this.state.storageOptions)) this.state.storageOptions = [];
     const clean = String(newName || '').trim();
     if (!clean) throw new Error('Nama kapasitas internal wajib diisi');
     if (
@@ -4429,6 +4469,7 @@ export class IStockEngine {
 
   deleteStorageOption(name) {
     this._assertPermission('manageSettings', 'Hanya Master yang dapat menghapus kapasitas internal');
+    if (!Array.isArray(this.state.storageOptions)) this.state.storageOptions = [];
     this.state.storageOptions = this.state.storageOptions.filter((x) => x !== name);
     this._logAudit('DELETE_STORAGE_OPTION', 'storageOptions', name, { name }, null);
     this._notify();
@@ -4532,6 +4573,7 @@ export class IStockEngine {
       throw new Error(`File backup ditolak: neraca tidak seimbang (selisih Rp${bs.selisihNeraca})`);
     }
     this.state = structuredClone(candidate);
+    this.normalizeState();
     this._logAudit('IMPORT_BACKUP', 'system', this.state.business.id, null, {
       units: this.state.inventoryUnits.length,
       sales: this.state.sales.length,
