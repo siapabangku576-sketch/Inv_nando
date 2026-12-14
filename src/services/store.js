@@ -328,6 +328,37 @@ class AppStore {
     return updated;
   }
 
+  async resetPasswordByEmail(email, newPassword) {
+    const cleanEmail = String(email || '').trim().toLowerCase();
+    const cleanPass = String(newPassword || '').trim();
+    if (!cleanEmail || !cleanEmail.includes('@')) {
+      throw new Error('Masukkan alamat email akun yang valid.');
+    }
+    if (cleanPass.length < 6) {
+      throw new Error('Password baru minimal harus 6 karakter.');
+    }
+
+    let syncedRemote = false;
+    if (supabaseAdapter.isSupabaseMode()) {
+      const res = await supabaseAdapter.updateUserAccount({
+        currentEmail: cleanEmail,
+        email: cleanEmail,
+        password: cleanPass,
+        isSelf: false,
+      });
+      syncedRemote = Boolean(res?.synced);
+    }
+
+    const existing = this.engine.state.users.find((u) => (u.email || '').toLowerCase() === cleanEmail);
+    if (existing) {
+      this.engine.updateUserPasswordDirect(existing.id, cleanPass);
+    } else if (!syncedRemote) {
+      throw new Error('Email akun tidak ditemukan di sistem. Silakan buat akun baru terlebih dahulu.');
+    }
+
+    return { ok: true, email: cleanEmail };
+  }
+
   async createAccountWithCloudSync({ displayName, email, password, role = 'staff', storeIds = [] }) {
     const created = this.engine.addUser({ displayName, email, password, role, storeIds });
     if (supabaseAdapter.isSupabaseMode()) {

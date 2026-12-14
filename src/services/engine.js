@@ -1126,6 +1126,19 @@ export class IStockEngine {
     return user;
   }
 
+  updateUserPasswordDirect(userId, newPassword) {
+    const cleanPass = String(newPassword || '').trim();
+    if (cleanPass.length < 6) throw new Error('Password baru minimal 6 karakter');
+    const user = this.state.users.find((u) => u.id === userId);
+    if (!user) throw new Error('Akun tidak ditemukan');
+    const salt = generateId('slt');
+    user.passwordSalt = salt;
+    user.passwordHash = hashPassword(cleanPass, salt);
+    this._logAudit('RESET_PASSWORD', 'users', user.id, null, { email: user.email });
+    this._notify();
+    return user;
+  }
+
   deleteUser(userId) {
     this._assertPermission('manageSettings');
     if (userId === this.state.currentUserId) {

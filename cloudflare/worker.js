@@ -216,11 +216,14 @@ export default {
     }
 
     if (env.ASSETS) {
-      const res = await env.ASSETS.fetch(request);
-      if (res.status !== 404) return res;
-      // SPA fallback for client routes
-      if (request.method === 'GET' && !baseName.includes('.')) {
-        return env.ASSETS.fetch(new Request(new URL('/index.html', url), request));
+      let res = await env.ASSETS.fetch(request);
+      if (res.status === 404 && request.method === 'GET' && !baseName.includes('.')) {
+        res = await env.ASSETS.fetch(new Request(new URL('/index.html', url), request));
+      }
+      if (/\.(js|mjs|css|html)$/i.test(baseName) || !baseName.includes('.')) {
+        const headers = new Headers(res.headers);
+        headers.set('Cache-Control', 'no-store, no-cache, must-revalidate, max-age=0');
+        return new Response(res.body, { status: res.status, statusText: res.statusText, headers });
       }
       return res;
     }

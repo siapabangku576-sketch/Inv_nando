@@ -2,7 +2,7 @@
 
 import { escapeHTML } from '../utils/format.js';
 import { icon } from '../components/icons.js';
-import { showToast } from '../components/ui.js';
+import { closeModal, openModal, showToast } from '../components/ui.js';
 import { appStore } from '../services/store.js';
 import { UNSOLD_UNIT_STATUSES } from '../services/engine.js';
 
@@ -199,6 +199,11 @@ export function renderLoginPage(root, engine) {
                         </button>
                       </div>
                     </div>
+                    <div style="display:flex;justify-content:flex-end;margin:-6px 0 4px;">
+                      <button type="button" id="btn-forgot-password" style="border:none;background:transparent;color:var(--primary);font:inherit;font-size:12px;font-weight:600;cursor:pointer;padding:2px 0;">
+                        Lupa password? Atur ulang
+                      </button>
+                    </div>
                     <button type="submit" class="btn btn-primary auth-submit" id="login-submit-btn">
                       ${icon('logIn', 16)} <span>Masuk ke Dashboard</span>
                     </button>
@@ -273,6 +278,61 @@ export function renderLoginPage(root, engine) {
       </section>
     </div>
   `;
+
+  root.querySelector('#btn-forgot-password')?.addEventListener('click', () => {
+    const prefillEmail = root.querySelector('#login-email')?.value || '';
+    openModal({
+      title: 'Atur Ulang Password Akun',
+      size: 'sm',
+      bodyHTML: `
+        <form id="forgot-pass-form" class="form-grid">
+          <div class="form-field full">
+            <label>Email Akun Terdaftar <span class="req">*</span></label>
+            <input class="input" type="email" name="email" value="${escapeHTML(prefillEmail)}" placeholder="nama@email.com" required />
+          </div>
+          <div class="form-field full">
+            <label>Password Baru (min. 6 karakter) <span class="req">*</span></label>
+            <input class="input" type="password" name="newPassword" minlength="6" placeholder="Masukkan password baru" required autocomplete="new-password" />
+          </div>
+          <div class="form-field full">
+            <label>Konfirmasi Password Baru <span class="req">*</span></label>
+            <input class="input" type="password" name="confirmPassword" minlength="6" placeholder="Ulangi password baru" required autocomplete="new-password" />
+          </div>
+        </form>
+      `,
+      footerHTML: `
+        <button type="button" class="btn btn-secondary" data-modal-close>Batal</button>
+        <button type="submit" form="forgot-pass-form" class="btn btn-primary" id="forgot-pass-submit">Simpan Password Baru</button>
+      `,
+      onMount: (panel) => {
+        panel.querySelector('#forgot-pass-form')?.addEventListener('submit', async (ev) => {
+          ev.preventDefault();
+          const fd = new FormData(ev.target);
+          const email = String(fd.get('email') || '').trim().toLowerCase();
+          const newPassword = String(fd.get('newPassword') || '').trim();
+          const confirmPassword = String(fd.get('confirmPassword') || '').trim();
+          if (newPassword !== confirmPassword) {
+            showToast('Konfirmasi password baru tidak cocok', 'error');
+            return;
+          }
+          const btn = panel.querySelector('#forgot-pass-submit');
+          if (btn) btn.disabled = true;
+          try {
+            await appStore.resetPasswordByEmail(email, newPassword);
+            closeModal();
+            const emailInput = root.querySelector('#login-email');
+            const passInput = root.querySelector('#login-password');
+            if (emailInput) emailInput.value = email;
+            if (passInput) passInput.value = newPassword;
+            showToast('Password berhasil diubah! Klik "Masuk ke Dashboard" sekarang.');
+          } catch (err) {
+            showToast(err.message, 'error');
+            if (btn) btn.disabled = false;
+          }
+        });
+      },
+    });
+  });
 
   root.querySelector('#btn-clear-browser-cache')?.addEventListener('click', () => {
     try {
