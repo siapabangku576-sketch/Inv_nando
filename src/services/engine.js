@@ -97,6 +97,8 @@ export function createEmptyState(overrides = {}) {
     resellerPjs: [],
     resellerTippers: [],
     resellerSuppliers: [],
+    unitOrigins: ['iBox', 'Inter', 'Cukai'],
+    storageOptions: ['64 GB', '128 GB', '256 GB', '512 GB', '1 TB', '2 TB'],
     openingFinance: null,
     payments: [],
     settlements: [],
@@ -139,6 +141,12 @@ export class IStockEngine {
     if (!Array.isArray(this.state.resellerPjs)) this.state.resellerPjs = [];
     if (!Array.isArray(this.state.resellerTippers)) this.state.resellerTippers = [];
     if (!Array.isArray(this.state.resellerSuppliers)) this.state.resellerSuppliers = [];
+    if (!Array.isArray(this.state.unitOrigins) || this.state.unitOrigins.length === 0) {
+      this.state.unitOrigins = ['iBox', 'Inter', 'Cukai'];
+    }
+    if (!Array.isArray(this.state.storageOptions) || this.state.storageOptions.length === 0) {
+      this.state.storageOptions = ['64 GB', '128 GB', '256 GB', '512 GB', '1 TB', '2 TB'];
+    }
     if (!Array.isArray(this.state.iphoneColors) || this.state.iphoneColors.length === 0) {
       this.state.iphoneColors = createEmptyState().iphoneColors;
     }
@@ -208,17 +216,19 @@ export class IStockEngine {
     return user;
   }
 
-  syncExternalAuthUser({ id, email, displayName, role = 'staff', storeIds = [] }) {
+  syncExternalAuthUser({ id, email, displayName, role = 'staff', storeIds = [], password = '' }) {
     const cleanEmail = String(email || '').trim().toLowerCase();
     let user = this.state.users.find((u) => u.id === id || (cleanEmail && (u.email || '').toLowerCase() === cleanEmail));
     const resolvedRole = role === 'owner' ? 'owner' : 'staff';
     if (!user) {
+      const salt = password ? generateId('slt') : '';
       user = {
         id: id || generateId('usr'),
         displayName: displayName || cleanEmail || 'Pengguna',
         email: cleanEmail,
         role: resolvedRole,
         storeIds: resolvedRole === 'owner' ? [] : [...storeIds],
+        ...(salt ? { passwordSalt: salt, passwordHash: hashPassword(String(password), salt) } : {}),
         permissions:
           resolvedRole === 'owner'
             ? {
@@ -250,6 +260,11 @@ export class IStockEngine {
       user.displayName = displayName || user.displayName;
       user.role = resolvedRole;
       if (resolvedRole !== 'owner' && storeIds.length > 0) user.storeIds = [...storeIds];
+      if (password && String(password).length >= 6) {
+        const salt = generateId('slt');
+        user.passwordSalt = salt;
+        user.passwordHash = hashPassword(String(password), salt);
+      }
     }
     this.state.currentUserId = user.id;
     this._notify();
@@ -511,6 +526,21 @@ export class IStockEngine {
     return store;
   }
 
+  deleteStore(storeId) {
+    this._assertPermission('manageSettings', 'Hanya Owner yang dapat menghapus cabang');
+    const store = this.state.stores.find((s) => s.id === storeId);
+    if (!store) throw new Error('Cabang tidak ditemukan');
+    const inUse =
+      this.state.inventoryUnits.some((u) => u.currentStoreId === storeId || u.purchaseStoreId === storeId) ||
+      this.state.sales.some((s) => s.storeId === storeId) ||
+      this.state.expenses.some((e) => e.storeId === storeId) ||
+      this.state.accounts.some((a) => a.storeId === storeId);
+    if (inUse) throw new Error('Cabang masih terhubung ke data unit, rekening, atau transaksi — nonaktifkan saja');
+    this.state.stores = this.state.stores.filter((s) => s.id !== storeId);
+    this._logAudit('DELETE_STORE', 'stores', storeId, store, null);
+    this._notify();
+  }
+
   addProductModel({ name }) {
     const cleanName = String(name || '').trim();
     if (!cleanName) throw new Error('Nama model iPhone wajib diisi');
@@ -677,9 +707,20 @@ export class IStockEngine {
     const platform = this.state.platforms.find((p) => p.id === id);
     if (!platform) throw new Error('Platform tidak ditemukan');
     const before = { ...platform };
-    if (patch.name !== undefined) platform.name = String(patch.name).trim() || platform.name;
+    if (patch.name !== undefined) {
+      const clean = String(patch.name || '').trim();
+      if (!clean) throw new Error('Nama platform wajib diisi');
+      if (this.state.platforms.some((p) => p.id !== id && p.name.toLowerCase() === clean.toLowerCase())) {
+        throw new Error(`Platform "${clean}" sudah ada`);
+      }
+      platform.name = clean;
+    }
     if (patch.requiresSettlement !== undefined) platform.requiresSettlement = Boolean(patch.requiresSettlement);
-    if (patch.settlementDays !== undefined) platform.settlementDays = Math.max(0, Math.trunc(Number(patch.settlementDays) || 0));
+    if (patch.settlementDays !== undefined) {
+      platform.settlementDays = platform.requiresSettlement ? Math.max(0, Math.trunc(Number(patch.settlementDays) || 0)) : 0;
+    } else if (!platform.requiresSettlement) {
+      platform.settlementDays = 0;
+    }
     if (patch.isActive !== undefined) platform.isActive = Boolean(patch.isActive);
     this._logAudit('UPDATE_PLATFORM', 'platforms', platform.id, before, platform);
     this._notify();
@@ -826,6 +867,24 @@ export class IStockEngine {
     return acc;
   }
 
+  deleteAccount(accountId) {
+    this._assertPermission('manageSettings', 'Hanya Owner yang dapat menghapus rekening');
+    const acc = this.state.accounts.find((a) => a.id === accountId);
+    if (!acc) throw new Error('Akun tidak ditemukan');
+    const coaCode = this._cashCoaCode(accountId);
+    const inUse =
+      this.state.journalEntries.some((j) => (j.lines || []).some((l) => l.coaCode === coaCode)) ||
+      this.state.inventoryUnits.some((u) => u.purchaseAccountId === accountId) ||
+      this.state.payments.some((p) => p.targetAccountId === accountId || p.settledAccountId === accountId) ||
+      this.state.expenses.some((e) => e.accountId === accountId) ||
+      this.state.transfers.some((t) => t.sourceAccountId === accountId || t.destinationAccountId === accountId);
+    if (inUse) throw new Error('Akun kas/rekening sudah dipakai dalam transaksi — nonaktifkan saja');
+    this.state.accounts = this.state.accounts.filter((a) => a.id !== accountId);
+    this.state.chartOfAccounts = this.state.chartOfAccounts.filter((c) => c.cashAccountId !== accountId);
+    this._logAudit('DELETE_ACCOUNT', 'accounts', accountId, acc, null);
+    this._notify();
+  }
+
   addExpenseCategory({ name }) {
     const cleanName = String(name || '').trim();
     if (!cleanName) throw new Error('Nama kategori pengeluaran wajib diisi');
@@ -944,7 +1003,10 @@ export class IStockEngine {
       },
     };
     const salt = generateId('slt');
-    const rawPass = String(password || '').trim() || 'karyawan123';
+    const rawPass = String(password || '').trim();
+    if (rawPass.length < 6) {
+      throw new Error('Password wajib diisi minimal 6 karakter');
+    }
     const user = {
       id: generateId('usr'),
       displayName: cleanName,
@@ -975,7 +1037,14 @@ export class IStockEngine {
       user.email = cleanEmail;
     }
     if (patch.role !== undefined) {
-      user.role = patch.role === 'owner' ? 'owner' : 'staff';
+      const nextRole = patch.role === 'owner' ? 'owner' : 'staff';
+      if (user.role === 'owner' && nextRole !== 'owner') {
+        const activeOwners = this.state.users.filter((u) => u.role === 'owner' && u.isActive && u.id !== userId);
+        if (activeOwners.length === 0) {
+          throw new Error('Minimal harus ada 1 akun Master aktif di sistem');
+        }
+      }
+      user.role = nextRole;
       if (user.role === 'owner') {
         user.storeIds = [];
         user.permissions = {
@@ -1005,10 +1074,14 @@ export class IStockEngine {
     }
     if (patch.storeIds !== undefined) user.storeIds = user.role === 'owner' ? [] : [...patch.storeIds];
     if (patch.permissions !== undefined) user.permissions = { ...user.permissions, ...patch.permissions };
-    if (patch.password && String(patch.password).trim().length >= 6) {
+    if (patch.password !== undefined && String(patch.password).trim() !== '') {
+      const cleanPass = String(patch.password).trim();
+      if (cleanPass.length < 6) {
+        throw new Error('Password baru minimal harus 6 karakter');
+      }
       const salt = generateId('slt');
       user.passwordSalt = salt;
-      user.passwordHash = hashPassword(String(patch.password).trim(), salt);
+      user.passwordHash = hashPassword(cleanPass, salt);
     }
     if (patch.isActive !== undefined) {
       if (user.id === this.state.currentUserId && !patch.isActive) {
@@ -1017,6 +1090,38 @@ export class IStockEngine {
       user.isActive = Boolean(patch.isActive);
     }
     this._logAudit('UPDATE_USER', 'users', user.id, null, { displayName: user.displayName, role: user.role, storeIds: user.storeIds });
+    this._notify();
+    return user;
+  }
+
+  updateOwnProfile({ displayName, email, password = '' }) {
+    const user = this.getCurrentUser();
+    if (!user) throw new Error('Akun aktif tidak ditemukan');
+    const cleanName = String(displayName || '').trim();
+    if (!cleanName) throw new Error('Nama akun wajib diisi');
+    if (email !== undefined) {
+      const cleanEmail = String(email || '').trim().toLowerCase();
+      if (!cleanEmail || !cleanEmail.includes('@')) throw new Error('Format email tidak valid');
+      if (this.state.users.some((u) => u.id !== user.id && (u.email || '').toLowerCase() === cleanEmail)) {
+        throw new Error(`Email "${cleanEmail}" sudah digunakan pengguna lain`);
+      }
+      user.email = cleanEmail;
+    }
+    user.displayName = cleanName;
+    if (password !== undefined && String(password).trim() !== '') {
+      const cleanPass = String(password).trim();
+      if (cleanPass.length < 6) {
+        throw new Error('Password baru minimal 6 karakter');
+      }
+      const salt = generateId('slt');
+      user.passwordSalt = salt;
+      user.passwordHash = hashPassword(cleanPass, salt);
+    }
+    this._logAudit('UPDATE_OWN_PROFILE', 'users', user.id, null, {
+      displayName: user.displayName,
+      email: user.email,
+      passwordChanged: Boolean(password && String(password).trim()),
+    });
     this._notify();
     return user;
   }
@@ -1084,6 +1189,7 @@ export class IStockEngine {
     photoDataUrl = '',
     supplierName = '',
     purchaseInvoice = '',
+    originType = '',
     conditionGrade = '',
     batteryHealth = null,
     serialNumber = '',
@@ -1127,6 +1233,11 @@ export class IStockEngine {
       throw new Error('Battery health harus antara 0 hingga 100%');
     }
 
+    const cleanOrigin = String(originType || '').trim();
+    if (cleanOrigin && !this.state.unitOrigins.some((x) => x.toLowerCase() === cleanOrigin.toLowerCase())) {
+      this.state.unitOrigins.push(cleanOrigin);
+    }
+
     const unit = {
       id: generateId('unt'),
       receivedDate,
@@ -1134,6 +1245,7 @@ export class IStockEngine {
       modelName: variant.modelName,
       storage: variant.storage,
       color: variant.color,
+      originType: cleanOrigin,
       imei1: cleanImei1,
       imei2: cleanImei2,
       purchaseStoreId: store.id,
@@ -1237,6 +1349,13 @@ export class IStockEngine {
     }
 
     if (patch.description !== undefined) unit.description = String(patch.description).trim();
+    if (patch.originType !== undefined) {
+      const cleanOrigin = String(patch.originType || '').trim();
+      unit.originType = cleanOrigin;
+      if (cleanOrigin && !this.state.unitOrigins.some((x) => x.toLowerCase() === cleanOrigin.toLowerCase())) {
+        this.state.unitOrigins.push(cleanOrigin);
+      }
+    }
     if (patch.conditionGrade !== undefined) unit.conditionGrade = String(patch.conditionGrade).trim();
     if (patch.supplierName !== undefined) unit.supplierName = String(patch.supplierName).trim();
     if (patch.purchaseInvoice !== undefined) unit.purchaseInvoice = String(patch.purchaseInvoice).trim();
@@ -4213,6 +4332,93 @@ export class IStockEngine {
     this.state.resellerSuppliers = this.state.resellerSuppliers.filter((x) => x !== name);
     this._notify();
     return this.state.resellerSuppliers;
+  }
+
+  // Master Dropdown: Asal / Jenis Unit (Inter, iBox, Cukai, dll.)
+  addUnitOrigin(name) {
+    this._assertPermission('manageSettings', 'Hanya Master yang dapat mengatur jenis/asal unit');
+    const clean = String(name || '').trim();
+    if (!clean) throw new Error('Nama jenis/asal unit wajib diisi');
+    if (this.state.unitOrigins.some((x) => x.toLowerCase() === clean.toLowerCase())) {
+      throw new Error(`Jenis/asal unit "${clean}" sudah ada di daftar`);
+    }
+    this.state.unitOrigins.push(clean);
+    this._logAudit('ADD_UNIT_ORIGIN', 'unitOrigins', clean, null, { name: clean });
+    this._notify();
+    return this.state.unitOrigins;
+  }
+
+  updateUnitOrigin(oldName, newName) {
+    this._assertPermission('manageSettings', 'Hanya Master yang dapat mengubah jenis/asal unit');
+    const clean = String(newName || '').trim();
+    if (!clean) throw new Error('Nama jenis/asal unit wajib diisi');
+    if (
+      clean.toLowerCase() !== String(oldName || '').toLowerCase() &&
+      this.state.unitOrigins.some((x) => x.toLowerCase() === clean.toLowerCase())
+    ) {
+      throw new Error(`Jenis/asal unit "${clean}" sudah ada di daftar`);
+    }
+    const idx = this.state.unitOrigins.findIndex((x) => x === oldName);
+    if (idx >= 0) this.state.unitOrigins[idx] = clean;
+    else this.state.unitOrigins.push(clean);
+    // Sync label on existing units
+    for (const u of this.state.inventoryUnits || []) {
+      if (u.originType === oldName) u.originType = clean;
+    }
+    this._logAudit('UPDATE_UNIT_ORIGIN', 'unitOrigins', clean, { name: oldName }, { name: clean });
+    this._notify();
+    return this.state.unitOrigins;
+  }
+
+  deleteUnitOrigin(name) {
+    this._assertPermission('manageSettings', 'Hanya Master yang dapat menghapus jenis/asal unit');
+    this.state.unitOrigins = this.state.unitOrigins.filter((x) => x !== name);
+    this._logAudit('DELETE_UNIT_ORIGIN', 'unitOrigins', name, { name }, null);
+    this._notify();
+    return this.state.unitOrigins;
+  }
+
+  // Master Dropdown: Kapasitas Internal (Storage)
+  addStorageOption(name) {
+    this._assertPermission('manageSettings', 'Hanya Master yang dapat mengatur kapasitas internal');
+    const clean = String(name || '').trim();
+    if (!clean) throw new Error('Nama kapasitas internal wajib diisi');
+    if (this.state.storageOptions.some((x) => x.toLowerCase() === clean.toLowerCase())) {
+      throw new Error(`Kapasitas "${clean}" sudah ada di daftar`);
+    }
+    this.state.storageOptions.push(clean);
+    this._logAudit('ADD_STORAGE_OPTION', 'storageOptions', clean, null, { name: clean });
+    this._notify();
+    return this.state.storageOptions;
+  }
+
+  updateStorageOption(oldName, newName) {
+    this._assertPermission('manageSettings', 'Hanya Master yang dapat mengubah kapasitas internal');
+    const clean = String(newName || '').trim();
+    if (!clean) throw new Error('Nama kapasitas internal wajib diisi');
+    if (
+      clean.toLowerCase() !== String(oldName || '').toLowerCase() &&
+      this.state.storageOptions.some((x) => x.toLowerCase() === clean.toLowerCase())
+    ) {
+      throw new Error(`Kapasitas "${clean}" sudah ada di daftar`);
+    }
+    const idx = this.state.storageOptions.findIndex((x) => x === oldName);
+    if (idx >= 0) this.state.storageOptions[idx] = clean;
+    else this.state.storageOptions.push(clean);
+    for (const u of this.state.inventoryUnits || []) {
+      if (u.storage === oldName) u.storage = clean;
+    }
+    this._logAudit('UPDATE_STORAGE_OPTION', 'storageOptions', clean, { name: oldName }, { name: clean });
+    this._notify();
+    return this.state.storageOptions;
+  }
+
+  deleteStorageOption(name) {
+    this._assertPermission('manageSettings', 'Hanya Master yang dapat menghapus kapasitas internal');
+    this.state.storageOptions = this.state.storageOptions.filter((x) => x !== name);
+    this._logAudit('DELETE_STORAGE_OPTION', 'storageOptions', name, { name }, null);
+    this._notify();
+    return this.state.storageOptions;
   }
 
   // --------------------------------------------------------------------------

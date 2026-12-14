@@ -31,7 +31,11 @@ import {
   sortRowsBy,
 } from '../components/ui.js';
 
-const STORAGE_OPTIONS = ['64 GB', '128 GB', '256 GB', '512 GB', '1 TB'];
+function getStorageOptions(engine) {
+  const fromMaster = engine.state.storageOptions || [];
+  const fromOrders = (engine.state.resellerOrders || []).map((r) => r.kapasitas).filter(Boolean);
+  return [...new Set([...fromMaster, ...fromOrders])];
+}
 
 const resellerFilter = {
   tab: 'active', // 'active' | 'sold'
@@ -630,7 +634,7 @@ function openInputListModal(engine) {
           <div class="form-field">
             <label>Kapasitas</label>
             <select class="input" name="row_kapasitas">
-              ${STORAGE_OPTIONS.map((s) => `<option value="${s}" ${(seed.kapasitas || '256 GB') === s ? 'selected' : ''}>${s}</option>`).join('')}
+              ${getStorageOptions(engine).map((s) => `<option value="${escapeHTML(s)}" ${(seed.kapasitas || '256 GB') === s ? 'selected' : ''}>${escapeHTML(s)}</option>`).join('')}
             </select>
           </div>
           <div class="form-field">
@@ -1020,7 +1024,7 @@ function openEditResellerModal(orderId, engine) {
         <div class="form-field">
           <label>Kapasitas</label>
           <select class="input" name="kapasitas">
-            ${STORAGE_OPTIONS.map((s) => `<option value="${s}" ${r.kapasitas === s ? 'selected' : ''}>${s}</option>`).join('')}
+            ${getStorageOptions(engine).map((s) => `<option value="${escapeHTML(s)}" ${r.kapasitas === s ? 'selected' : ''}>${escapeHTML(s)}</option>`).join('')}
           </select>
         </div>
         <div class="form-field">

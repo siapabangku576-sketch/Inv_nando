@@ -105,6 +105,98 @@ async function handleApi(request, env, urlPath) {
     }
   }
 
+  if (request.method === 'POST' && urlPath === '/api/supabase/admin-update-user') {
+    try {
+      const body = await request.json().catch(() => null);
+      if (!body || typeof body !== 'object') {
+        return jsonResponse({ error: 'Invalid JSON body' }, 400);
+      }
+      const currentEmail = String(body.currentEmail || body.email || '').trim().toLowerCase();
+      const nextEmail = String(body.email || currentEmail).trim().toLowerCase();
+      const password = String(body.password || '').trim();
+      const displayName = String(body.displayName || '').trim();
+      const role = body.role === 'owner' ? 'owner' : body.role === 'staff' ? 'staff' : undefined;
+      const storeIds = Array.isArray(body.storeIds) ? body.storeIds : undefined;
+
+      if (!currentEmail && !body.userId) {
+        return jsonResponse({ error: 'Email atau ID akun wajib disertakan.' }, 400);
+      }
+      if (password && password.length < 6) {
+        return jsonResponse({ error: 'Password baru minimal 6 karakter.' }, 400);
+      }
+
+      const adminHeaders = {
+        apikey: sbSecret,
+        Authorization: `Bearer ${sbSecret}`,
+        'Content-Type': 'application/json',
+      };
+
+      let targetId = '';
+      if (body.userId && /^[0-9a-f-]{36}$/i.test(String(body.userId))) {
+        targetId = String(body.userId);
+      } else if (currentEmail) {
+        const listRes = await fetch(`${sbUrl}/auth/v1/admin/users?page=1&per_page=200`, { headers: adminHeaders });
+        if (listRes.ok) {
+          const listJson = await listRes.json().catch(() => ({}));
+          const found = (listJson.users || []).find(
+            (u) => String(u.email || '').toLowerCase() === currentEmail || String(u.email || '').toLowerCase() === nextEmail
+          );
+          if (found?.id) targetId = found.id;
+        }
+      }
+
+      const userMeta = {};
+      if (displayName) userMeta.display_name = displayName;
+      if (role) userMeta.role = role;
+      if (storeIds) userMeta.store_ids = storeIds;
+
+      if (!targetId) {
+        if (!nextEmail || !password) {
+          return jsonResponse({ ok: true, synced: false });
+        }
+        const createRes = await fetch(`${sbUrl}/auth/v1/admin/users`, {
+          method: 'POST',
+          headers: adminHeaders,
+          body: JSON.stringify({
+            email: nextEmail,
+            password,
+            email_confirm: true,
+            user_metadata: userMeta,
+          }),
+        });
+        const created = await createRes.json().catch(() => ({}));
+        if (!createRes.ok) {
+          return jsonResponse(
+            { error: created.msg || created.message || 'Gagal menyinkronkan akun ke server.' },
+            createRes.status
+          );
+        }
+        return jsonResponse({ ok: true, synced: true, id: created.id, email: created.email });
+      }
+
+      const updatePayload = { email_confirm: true };
+      if (nextEmail) updatePayload.email = nextEmail;
+      if (password) updatePayload.password = password;
+      if (Object.keys(userMeta).length > 0) updatePayload.user_metadata = userMeta;
+
+      const updRes = await fetch(`${sbUrl}/auth/v1/admin/users/${targetId}`, {
+        method: 'PUT',
+        headers: adminHeaders,
+        body: JSON.stringify(updatePayload),
+      });
+      const updated = await updRes.json().catch(() => ({}));
+      if (!updRes.ok) {
+        return jsonResponse(
+          { error: updated.msg || updated.message || 'Gagal memperbarui akun di server.' },
+          updRes.status
+        );
+      }
+      return jsonResponse({ ok: true, synced: true, id: updated.id, email: updated.email });
+    } catch (err) {
+      return jsonResponse({ error: err.message }, 500);
+    }
+  }
+
   return jsonResponse({ error: 'API route not found' }, 404);
 }
 

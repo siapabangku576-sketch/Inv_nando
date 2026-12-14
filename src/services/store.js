@@ -172,41 +172,73 @@ class AppStore {
     }
   }
 
-  async login(email, password, { deferEmit = false, authMode = 'auto' } = {}) {
+  async login(email, password, { deferEmit = false } = {}) {
     this._suppressEmit = Boolean(deferEmit);
     try {
       const cleanEmail = String(email || '').trim().toLowerCase();
-      const useCloud = authMode !== 'local' && supabaseAdapter.isSupabaseMode();
+      const rawPass = String(password || '');
+      if (!cleanEmail || !rawPass) {
+        throw new Error('Email dan password wajib diisi.');
+      }
 
-      if (useCloud) {
+      if (supabaseAdapter.isSupabaseMode()) {
         try {
-          const sbSession = await supabaseAdapter.signInWithPassword(email, password);
+          const sbSession = await supabaseAdapter.signInWithPassword(cleanEmail, rawPass);
           const synced = this.engine.syncExternalAuthUser(sbSession.user);
           this.authSession = { userId: synced.id, mode: 'supabase', email: synced.email, loggedInAt: new Date().toISOString() };
           this._saveAuthSession(this.authSession);
-          // Pull latest cloud data (or initialize cloud table if empty)
           await this.pullFromCloud({ silent: true });
           const finalUser = this.engine.getCurrentUser();
           if (!deferEmit) this._emit();
           return finalUser;
         } catch (sbErr) {
-          // Automatic fallback: allow signing into active local accounts (e.g. master@istock.id / staff)
-          const hasLocalPass = this.engine.state.users.some(
+          // Seamless fallback: if account exists & password matches in app users, authenticate and sync to online auth
+          const localMatch = this.engine.state.users.find(
             (u) => (u.email || '').toLowerCase() === cleanEmail && u.isActive && u.passwordHash && u.passwordSalt
           );
-          if (!hasLocalPass) {
-            throw sbErr;
+          if (!localMatch) {
+            throw new Error(
+              /tidak sesuai|belum terkonfirmasi|terlalu banyak/i.test(sbErr.message)
+                ? sbErr.message
+                : 'Email atau password tidak sesuai. Periksa kembali akun Anda.'
+            );
           }
-          const localUser = this.engine.authenticateUser(email, password);
-          this.authSession = { userId: localUser.id, mode: 'local', email: localUser.email, loggedInAt: new Date().toISOString() };
+          const user = this.engine.authenticateUser(cleanEmail, rawPass);
+          this.authSession = { userId: user.id, mode: 'online', email: user.email, loggedInAt: new Date().toISOString() };
           this._saveAuthSession(this.authSession);
+          // Background best-effort sync so next login on any device works seamlessly with Supabase Auth too
+          supabaseAdapter
+            .updateUserAccount({
+              currentEmail: user.email,
+              email: user.email,
+              displayName: user.displayName,
+              password: rawPass,
+              role: user.role,
+              storeIds: user.storeIds || [],
+              isSelf: false,
+            })
+            .then(async (res) => {
+              if (res?.synced) {
+                try {
+                  const sbSession = await supabaseAdapter.signInWithPassword(user.email, rawPass);
+                  if (sbSession?.accessToken) {
+                    this.authSession = { ...this.authSession, mode: 'supabase' };
+                    this._saveAuthSession(this.authSession);
+                    this.pushToCloud(this.engine.state, { silent: true });
+                  }
+                } catch {
+                  // keep active session
+                }
+              }
+            })
+            .catch(() => {});
           if (!deferEmit) this._emit();
-          return localUser;
+          return user;
         }
       }
 
-      const user = this.engine.authenticateUser(email, password);
-      this.authSession = { userId: user.id, mode: 'local', email: user.email, loggedInAt: new Date().toISOString() };
+      const user = this.engine.authenticateUser(cleanEmail, rawPass);
+      this.authSession = { userId: user.id, mode: 'online', email: user.email, loggedInAt: new Date().toISOString() };
       this._saveAuthSession(this.authSession);
       if (!deferEmit) this._emit();
       return user;
@@ -215,18 +247,18 @@ class AppStore {
     }
   }
 
-  async register({ displayName, email, password, role = 'staff', storeIds = [] }, { deferEmit = false, authMode = 'auto' } = {}) {
+  async register({ displayName, email, password, role = 'staff', storeIds = [] }, { deferEmit = false } = {}) {
     this._suppressEmit = Boolean(deferEmit);
     try {
-      const useCloud = authMode !== 'local' && supabaseAdapter.isSupabaseMode();
-      if (useCloud) {
-        await supabaseAdapter.signUp({ email, password, displayName, role, storeIds });
+      const cleanEmail = String(email || '').trim().toLowerCase();
+      if (supabaseAdapter.isSupabaseMode()) {
+        await supabaseAdapter.signUp({ email: cleanEmail, password, displayName, role, storeIds });
         let sbSession;
         try {
-          sbSession = await supabaseAdapter.signInWithPassword(email, password);
+          sbSession = await supabaseAdapter.signInWithPassword(cleanEmail, password);
         } catch (err) {
-          if (/confirm|not confirmed/i.test(err.message)) {
-            throw new Error('Akun berhasil dibuat di Supabase! Silakan konfirmasi email Anda terlebih dahulu (atau matikan Confirm Email di Supabase Auth).');
+          if (/confirm|terkonfirmasi/i.test(err.message)) {
+            throw new Error('Akun berhasil dibuat! Silakan konfirmasi email Anda terlebih dahulu.');
           }
           throw err;
         }
@@ -235,6 +267,7 @@ class AppStore {
           displayName: displayName || sbSession.user.displayName,
           role,
           storeIds,
+          password,
         });
         this.authSession = { userId: synced.id, mode: 'supabase', email: synced.email, loggedInAt: new Date().toISOString() };
         this._saveAuthSession(this.authSession);
@@ -244,14 +277,87 @@ class AppStore {
         return finalUser;
       }
 
-      const user = this.engine.registerPublicAccount({ displayName, email, password, role, storeIds });
-      this.authSession = { userId: user.id, mode: 'local', email: user.email, loggedInAt: new Date().toISOString() };
+      const user = this.engine.registerPublicAccount({ displayName, email: cleanEmail, password, role, storeIds });
+      this.authSession = { userId: user.id, mode: 'online', email: user.email, loggedInAt: new Date().toISOString() };
       this._saveAuthSession(this.authSession);
       if (!deferEmit) this._emit();
       return user;
     } finally {
       this._suppressEmit = false;
     }
+  }
+
+  async updateOwnAccount({ displayName, email, newPassword = '' }) {
+    const current = this.engine.getCurrentUser();
+    if (!current) throw new Error('Sesi akun tidak ditemukan');
+    const prevEmail = current.email || '';
+    const updated = this.engine.updateOwnProfile({
+      displayName,
+      email,
+      password: newPassword,
+    });
+    if (this.authSession) {
+      this.authSession = { ...this.authSession, email: updated.email };
+      this._saveAuthSession(this.authSession);
+    }
+    await supabaseAdapter.updateUserAccount({
+      userId: updated.id,
+      currentEmail: prevEmail,
+      email: updated.email,
+      displayName: updated.displayName,
+      password: newPassword,
+      role: updated.role,
+      storeIds: updated.storeIds || [],
+      isSelf: true,
+    });
+    this._scheduleCloudPush(this.engine.state);
+    return updated;
+  }
+
+  async createAccountWithCloudSync({ displayName, email, password, role = 'staff', storeIds = [] }) {
+    const created = this.engine.addUser({ displayName, email, password, role, storeIds });
+    if (supabaseAdapter.isSupabaseMode()) {
+      await supabaseAdapter
+        .updateUserAccount({
+          currentEmail: created.email,
+          email: created.email,
+          displayName: created.displayName,
+          password,
+          role: created.role,
+          storeIds: created.storeIds || [],
+          isSelf: false,
+        })
+        .catch(() => {});
+    }
+    this._scheduleCloudPush(this.engine.state);
+    return created;
+  }
+
+  async updateAccountWithCloudSync(userId, patch) {
+    const existing = this.engine.state.users.find((u) => u.id === userId);
+    const prevEmail = existing?.email || '';
+    const isSelf = userId === this.engine.state.currentUserId;
+    const updated = this.engine.updateUser(userId, patch);
+    if (isSelf && this.authSession) {
+      this.authSession = { ...this.authSession, email: updated.email };
+      this._saveAuthSession(this.authSession);
+    }
+    if (supabaseAdapter.isSupabaseMode()) {
+      await supabaseAdapter
+        .updateUserAccount({
+          userId: updated.id,
+          currentEmail: prevEmail,
+          email: updated.email,
+          displayName: updated.displayName,
+          password: patch.password || '',
+          role: updated.role,
+          storeIds: updated.storeIds || [],
+          isSelf,
+        })
+        .catch(() => {});
+    }
+    this._scheduleCloudPush(this.engine.state);
+    return updated;
   }
 
   commitAuthView() {

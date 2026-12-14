@@ -64,6 +64,32 @@ export class SupabaseAdapter {
     }
   }
 
+  _formatFriendlyError(status, rawMsg) {
+    const msg = String(rawMsg || '').trim();
+    if (/invalid login credentials/i.test(msg)) {
+      return 'Email atau password tidak sesuai. Periksa kembali akun Anda.';
+    }
+    if (/email not confirmed/i.test(msg)) {
+      return 'Email akun belum terkonfirmasi. Silakan cek kotak masuk email Anda.';
+    }
+    if (/already registered|already exists|duplicate/i.test(msg)) {
+      return 'Email ini sudah terdaftar. Silakan masuk atau gunakan email lain.';
+    }
+    if (/password.*(6|short|weak|length)/i.test(msg)) {
+      return 'Password minimal harus terdiri dari 6 karakter.';
+    }
+    if (/rate limit|too many/i.test(msg)) {
+      return 'Terlalu banyak percobaan dalam waktu singkat. Coba lagi sebentar.';
+    }
+    if (/invalid email|unable to validate email/i.test(msg)) {
+      return 'Format alamat email tidak valid.';
+    }
+    if (/new password should be different/i.test(msg)) {
+      return 'Password baru tidak boleh sama dengan password lama.';
+    }
+    return msg || `Permintaan gagal diproses (HTTP ${status}).`;
+  }
+
   async _request(path, { method = 'GET', body = null, token = null, extraHeaders = {} } = {}) {
     const cfg = this._config();
     const res = await fetch(`${cfg.url}${path}`, {
@@ -79,8 +105,8 @@ export class SupabaseAdapter {
       json = null;
     }
     if (!res.ok) {
-      const msg = json?.error_description || json?.msg || json?.message || text || `HTTP ${res.status}`;
-      const err = new Error(`Supabase error (${res.status}): ${msg}`);
+      const rawMsg = json?.error_description || json?.msg || json?.message || text || '';
+      const err = new Error(this._formatFriendlyError(res.status, rawMsg));
       err.status = res.status;
       err.code = json?.code || '';
       throw err;
@@ -183,8 +209,8 @@ export class SupabaseAdapter {
 
   async signUp({ email, password, displayName, role = 'staff', storeIds = [] }) {
     const cleanEmail = String(email || '').trim().toLowerCase();
-    // Try local dev server auto-confirm bridge first so registration works instantly without email verification wait
-    if (typeof window !== 'undefined' && (window.location.hostname === '127.0.0.1' || window.location.hostname === 'localhost')) {
+    // Try server / Worker auto-confirm bridge first so registration works instantly without email verification wait
+    if (typeof window !== 'undefined' && typeof fetch === 'function') {
       try {
         const res = await fetch('/api/supabase/admin-register', {
           method: 'POST',
@@ -196,13 +222,13 @@ export class SupabaseAdapter {
         }
         const errJson = await res.json().catch(() => ({}));
         if (res.status === 400 || res.status === 422) {
-          throw new Error(errJson.error || 'Email sudah terdaftar atau data tidak valid.');
+          throw new Error(this._formatFriendlyError(res.status, errJson.error || 'Email sudah terdaftar atau data tidak valid.'));
         }
       } catch (err) {
-        if (err && /sudah terdaftar|already|registered|minimal 6/i.test(err.message)) {
+        if (err && /sudah terdaftar|already|registered|minimal 6|tidak valid/i.test(err.message)) {
           throw err;
         }
-        // Fallback to direct public Supabase signup if local bridge unavailable
+        // Fallback to direct public signup if bridge endpoint is unavailable
       }
     }
 
@@ -215,6 +241,96 @@ export class SupabaseAdapter {
       },
     });
     return data;
+  }
+
+  async updateUserAccount({ userId = null, currentEmail = '', email = '', displayName = '', password = '', role = undefined, storeIds = undefined, isSelf = false } = {}) {
+    if (!this.isSupabaseMode()) return { ok: true, synced: false };
+    const cleanCurrentEmail = String(currentEmail || email || '').trim().toLowerCase();
+    const cleanNextEmail = String(email || cleanCurrentEmail).trim().toLowerCase();
+    const cleanPassword = String(password || '').trim();
+    const cleanName = String(displayName || '').trim();
+
+    // 1. If editing own account with an active Supabase Auth token, update via /auth/v1/user directly
+    const session = this.getStoredSession();
+    if (isSelf && session?.accessToken) {
+      const payload = {};
+      if (cleanNextEmail && cleanNextEmail !== String(session.user?.email || '').toLowerCase()) {
+        payload.email = cleanNextEmail;
+      }
+      if (cleanPassword) payload.password = cleanPassword;
+      const meta = {};
+      if (cleanName) meta.display_name = cleanName;
+      if (role) meta.role = role;
+      if (Array.isArray(storeIds)) meta.store_ids = storeIds;
+      if (Object.keys(meta).length > 0) payload.data = meta;
+
+      if (Object.keys(payload).length > 0) {
+        try {
+          const updated = await this._request('/auth/v1/user', {
+            method: 'PUT',
+            token: session.accessToken,
+            body: payload,
+          });
+          this.saveSession({
+            ...session,
+            user: {
+              ...session.user,
+              email: updated?.email || cleanNextEmail || session.user?.email,
+              displayName: cleanName || session.user?.displayName,
+              ...(role ? { role } : {}),
+              ...(Array.isArray(storeIds) ? { storeIds } : {}),
+            },
+          });
+          // Best-effort sync to app_user_profiles
+          if (session.user?.id && cleanName) {
+            this._request(`/rest/v1/app_user_profiles?id=eq.${session.user.id}`, {
+              method: 'PATCH',
+              token: session.accessToken,
+              body: { display_name: cleanName },
+            }).catch(() => {});
+          }
+          return { ok: true, synced: true };
+        } catch {
+          // Fall through to admin bridge below
+        }
+      }
+    }
+
+    // 2. Use server / Worker admin update bridge (syncs password/name/email cleanly without confirmation email delay)
+    if (typeof window !== 'undefined' && typeof fetch === 'function') {
+      try {
+        const res = await fetch('/api/supabase/admin-update-user', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({
+            userId,
+            currentEmail: cleanCurrentEmail,
+            email: cleanNextEmail,
+            displayName: cleanName,
+            password: cleanPassword,
+            role,
+            storeIds,
+          }),
+        });
+        if (res.ok) {
+          const out = await res.json().catch(() => ({ ok: true, synced: true }));
+          if (isSelf && session?.user) {
+            this.saveSession({
+              ...session,
+              user: {
+                ...session.user,
+                email: cleanNextEmail || session.user.email,
+                displayName: cleanName || session.user.displayName,
+              },
+            });
+          }
+          return out;
+        }
+      } catch {
+        // Non-fatal on static host without server bridge
+      }
+    }
+    return { ok: true, synced: false };
   }
 
   async signOut() {

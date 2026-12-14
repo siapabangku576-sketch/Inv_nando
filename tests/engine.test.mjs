@@ -757,4 +757,67 @@ describe('iStock Acceptance Criteria & Double-Entry Reconciliation', () => {
     assert.equal(bs.aset.persediaan, 0);
     assert.equal(bs.selisihNeraca, 0);
   });
+
+  it('13. Master self-profile/password update, unitOrigins (iBox/Inter/Cukai), storageOptions & full Settings CRUD work cleanly', () => {
+    const { engine, storeA, pmTransfer, accMain } = createBasicBusiness();
+
+    // 1. Master changes own display name, email, and password directly
+    const updatedMaster = engine.updateOwnProfile({
+      displayName: 'Nando Master',
+      email: 'nando@istock.id',
+      password: 'newpassword2026',
+    });
+    assert.equal(updatedMaster.displayName, 'Nando Master');
+    assert.equal(updatedMaster.email, 'nando@istock.id');
+    assert.throws(() => engine.authenticateUser('nando@istock.id', 'master123'), /Password tidak sesuai/);
+    const authOk = engine.authenticateUser('nando@istock.id', 'newpassword2026');
+    assert.equal(authOk.id, updatedMaster.id);
+
+    // Protect last active Master from being demoted
+    assert.throws(() => engine.updateUser(updatedMaster.id, { role: 'staff' }), /Minimal harus ada 1 akun Master aktif/);
+
+    // 2. Unit origin dropdown (iBox, Inter, Cukai) CRUD + Barang Masuk & Edit Unit integration
+    assert.deepEqual(engine.state.unitOrigins, ['iBox', 'Inter', 'Cukai']);
+    engine.addUnitOrigin('Digimap');
+    assert.ok(engine.state.unitOrigins.includes('Digimap'));
+
+    const unit = engine.receiveUnit({
+      receivedDate: '2026-12-14',
+      modelName: 'iPhone 16 Pro',
+      storage: '256 GB',
+      color: 'Desert Titanium',
+      originType: 'iBox',
+      imei1: '7711',
+      storeId: storeA.id,
+      purchasePrice: 15_000_000,
+      purchaseMethodId: pmTransfer.id,
+      purchaseAccountId: accMain.id,
+    });
+    assert.equal(unit.originType, 'iBox');
+
+    // Edit unit origin to Cukai & rename Cukai -> Bea Cukai Resmi (auto-syncs unit!)
+    engine.editAvailableUnit(unit.id, { originType: 'Cukai' });
+    assert.equal(engine.state.inventoryUnits.find((u) => u.id === unit.id).originType, 'Cukai');
+    engine.updateUnitOrigin('Cukai', 'Bea Cukai Resmi');
+    assert.equal(engine.state.inventoryUnits.find((u) => u.id === unit.id).originType, 'Bea Cukai Resmi');
+    engine.deleteUnitOrigin('Digimap');
+    assert.ok(!engine.state.unitOrigins.includes('Digimap'));
+
+    // 3. Storage options CRUD
+    engine.addStorageOption('4 TB');
+    assert.ok(engine.state.storageOptions.includes('4 TB'));
+    engine.updateStorageOption('4 TB', '4 TB Pro');
+    assert.ok(engine.state.storageOptions.includes('4 TB Pro'));
+    engine.deleteStorageOption('4 TB Pro');
+    assert.ok(!engine.state.storageOptions.includes('4 TB Pro'));
+
+    // 4. Settings deleteStore & deleteAccount for unused master items
+    const tempStore = engine.addStore({ name: 'Cabang Sementara', code: 'TMP' });
+    engine.deleteStore(tempStore.id);
+    assert.equal(engine.state.stores.find((s) => s.id === tempStore.id), undefined);
+
+    const tempAcc = engine.addAccount({ name: 'Rekening Sementara', type: 'bank', openingBalance: 0, openingDate: '2026-12-14' });
+    engine.deleteAccount(tempAcc.id);
+    assert.equal(engine.state.accounts.find((a) => a.id === tempAcc.id), undefined);
+  });
 });

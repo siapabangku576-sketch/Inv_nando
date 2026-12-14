@@ -4,7 +4,7 @@ import { appStore } from './services/store.js';
 import { initEnvConfig } from './config/env.js';
 import { addDays, escapeHTML, formatIDRInput, todayWIB } from './utils/format.js';
 import { icon } from './components/icons.js';
-import { showToast } from './components/ui.js';
+import { closeModal, openModal, showToast } from './components/ui.js';
 
 import { renderDashboardPage } from './pages/dashboard.js';
 import { renderInventoryPage } from './pages/inventory.js';
@@ -290,13 +290,14 @@ function renderApp() {
 
       <div class="sidebar-footer">
         <div class="sidebar-user-card">
-          <div class="sidebar-user-avatar">${escapeHTML((cleanUserName || 'U').slice(0, 2).toUpperCase())}</div>
-          <div class="sidebar-user-meta">
+          <div class="sidebar-user-avatar" id="btn-open-own-profile-av" style="cursor:pointer;" title="Edit Nama & Password Akun Saya">${escapeHTML((cleanUserName || 'U').slice(0, 2).toUpperCase())}</div>
+          <div class="sidebar-user-meta" id="btn-open-own-profile" style="cursor:pointer;" title="Klik untuk ganti nama atau password akun Anda">
             <div class="sidebar-user-name">${escapeHTML(cleanUserName)}</div>
             <div class="sidebar-user-role">
               <span class="role-chip ${isMaster ? 'master' : 'staff'}">${isMaster ? 'MASTER' : 'KARYAWAN'}</span>
             </div>
           </div>
+          <button type="button" class="btn-logout-icon" id="btn-edit-own-profile" title="Edit Nama & Password Saya" aria-label="Edit Nama & Password Saya">${icon('edit', 14)}</button>
           <button type="button" class="btn-logout-icon" id="btn-logout" title="Keluar dari akun" aria-label="Keluar dari akun">${icon('undo', 15)}</button>
         </div>
       </div>
@@ -356,7 +357,7 @@ function renderApp() {
                     : ''
                 }`
           }
-          <div class="topbar-avatar-pill" title="${escapeHTML(user.displayName)} (${isMaster ? 'Master' : 'Karyawan'})">
+          <div class="topbar-avatar-pill" id="topbar-own-profile-btn" style="cursor:pointer;" title="${escapeHTML(user.displayName)} — Klik untuk edit nama & password">
             ${escapeHTML((user.displayName || 'U').slice(0, 2).toUpperCase())}
           </div>
         </div>
@@ -432,6 +433,69 @@ function renderApp() {
     routerState.subPage = '';
     showToast('Anda telah keluar dari akun');
   });
+
+  const openOwnProfileModal = () => {
+    const cur = engine.getCurrentUser();
+    if (!cur) return;
+    openModal({
+      title: 'Profil & Password Akun Saya',
+      size: 'sm',
+      bodyHTML: `
+        <form id="own-profile-modal-form" class="form-grid">
+          <div class="form-field full">
+            <label>Nama Tampilan <span class="req">*</span></label>
+            <input class="input" name="displayName" value="${escapeHTML(cur.displayName || '')}" placeholder="Nama lengkap Anda" required />
+          </div>
+          <div class="form-field full">
+            <label>Email Login <span class="req">*</span></label>
+            <input class="input" type="email" name="email" value="${escapeHTML(cur.email || '')}" placeholder="nama@toko.id" required />
+          </div>
+          <div class="form-field full">
+            <label>Password Baru (Opsional)</label>
+            <input class="input" type="password" name="newPassword" minlength="6" placeholder="Kosongkan jika tidak ganti password" autocomplete="new-password" />
+            <span class="field-hint">Minimal 6 karakter. Langsung berlaku untuk login berikutnya.</span>
+          </div>
+          <div class="form-field full">
+            <label>Konfirmasi Password Baru</label>
+            <input class="input" type="password" name="confirmPassword" minlength="6" placeholder="Ulangi password baru" autocomplete="new-password" />
+          </div>
+        </form>
+      `,
+      footerHTML: `
+        <button type="button" class="btn btn-secondary" data-modal-close>Batal</button>
+        <button type="submit" form="own-profile-modal-form" class="btn btn-primary" id="own-profile-save-btn">${icon('checkCircle', 14)} Simpan Profil</button>
+      `,
+      onMount: (panel) => {
+        panel.querySelector('#own-profile-modal-form')?.addEventListener('submit', async (e) => {
+          e.preventDefault();
+          const fd = new FormData(e.target);
+          const displayName = String(fd.get('displayName') || '').trim();
+          const email = String(fd.get('email') || '').trim().toLowerCase();
+          const newPassword = String(fd.get('newPassword') || '').trim();
+          const confirmPassword = String(fd.get('confirmPassword') || '').trim();
+          if (newPassword && newPassword !== confirmPassword) {
+            showToast('Konfirmasi password baru tidak cocok', 'error');
+            return;
+          }
+          const saveBtn = panel.querySelector('#own-profile-save-btn');
+          if (saveBtn) saveBtn.disabled = true;
+          try {
+            await appStore.updateOwnAccount({ displayName, email, newPassword });
+            closeModal();
+            showToast(newPassword ? 'Nama & password akun Anda berhasil diperbarui' : 'Profil akun Anda berhasil diperbarui');
+          } catch (err) {
+            showToast(err.message, 'error');
+            if (saveBtn) saveBtn.disabled = false;
+          }
+        });
+      },
+    });
+  };
+
+  root.querySelector('#btn-edit-own-profile')?.addEventListener('click', openOwnProfileModal);
+  root.querySelector('#btn-open-own-profile')?.addEventListener('click', openOwnProfileModal);
+  root.querySelector('#btn-open-own-profile-av')?.addEventListener('click', openOwnProfileModal);
+  root.querySelector('#topbar-own-profile-btn')?.addEventListener('click', openOwnProfileModal);
 
   root.querySelector('#topbar-bell-btn')?.addEventListener('click', () => navigate('settlements'));
 

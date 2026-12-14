@@ -33,8 +33,11 @@ import {
 } from '../components/ui.js';
 import { openPaymentReceiptModal, sendPaymentReceiptWhatsApp } from '../components/receipt.js';
 
-const STORAGE_OPTIONS = ['64 GB', '128 GB', '256 GB', '512 GB', '1 TB', '2 TB', 'Lainnya'];
 const SALES_PAGE_SIZE = 10;
+
+function getStorageOptions(engine) {
+  return [...new Set([...(engine.state.storageOptions || []), ...(engine.state.inventoryUnits || []).map((u) => u.storage).filter(Boolean)])];
+}
 
 const salesFilter = {
   viewTab: 'active', // 'active' | 'draft' | 'archive'
@@ -565,7 +568,7 @@ export function openCreateSaleModal(engine, preselectUnitId = null, defaultBarte
               <div class="form-field">
                 <label>Internal <span class="req">*</span></label>
                 <select class="input" name="tiStorage">
-                  ${STORAGE_OPTIONS.map((st) => `<option value="${escapeHTML(st)}" ${(existingDraft?.tradeIn?.storage || '128 GB') === st ? 'selected' : ''}>${escapeHTML(st)}</option>`).join('')}
+                  ${getStorageOptions(engine).map((st) => `<option value="${escapeHTML(st)}" ${(existingDraft?.tradeIn?.storage || '128 GB') === st ? 'selected' : ''}>${escapeHTML(st)}</option>`).join('')}
                 </select>
               </div>
               <div class="form-field">

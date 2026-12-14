@@ -1,6 +1,5 @@
 // Page: Settings — Clean 2-Column Clearday Settings Console (Modal-First CRUD, Zero Inline Form Clutter)
 
-import { getEnvConfig, saveEnvConfig } from '../config/env.js';
 import {
   downloadTextFile,
   escapeHTML,
@@ -36,7 +35,7 @@ const SETTINGS_GROUPS = [
     items: [
       { id: 'stores', label: 'Cabang Toko', icon: 'layers' },
       { id: 'products', label: 'Model & Warna', icon: 'smartphone' },
-      { id: 'dropdowns', label: 'PJ, Tipper & Supplier', icon: 'truck' },
+      { id: 'dropdowns', label: 'Dropdown & Asal Unit', icon: 'truck' },
       { id: 'platforms', label: 'Platform H+1 & Metode', icon: 'clock' },
       { id: 'accounts', label: 'Kas & Rekening', icon: 'arrowsLR' },
       { id: 'categories', label: 'Kategori Biaya', icon: 'receipt' },
@@ -45,8 +44,8 @@ const SETTINGS_GROUPS = [
   {
     label: 'Akses & Sistem',
     items: [
-      { id: 'users', label: 'Pengguna & Akses', icon: 'user' },
-      { id: 'backup', label: 'Backup & Supabase', icon: 'shield' },
+      { id: 'users', label: 'Akun & Hak Akses', icon: 'user' },
+      { id: 'backup', label: 'Backup & Sistem', icon: 'shield' },
     ],
   },
 ];
@@ -330,6 +329,7 @@ function renderStoresTab(container, engine) {
                     <div class="action-group">
                       <button type="button" class="act-btn act-icon act-edit" data-edit-store="${s.id}" title="Edit Cabang">${icon('edit', 14)}</button>
                       <button type="button" class="act-btn act-neutral" data-toggle-store="${s.id}">${s.isActive ? 'Nonaktif' : 'Aktif'}</button>
+                      <button type="button" class="act-btn act-icon act-danger" data-del-store="${s.id}" title="Hapus Cabang">${icon('trash', 14)}</button>
                     </div>
                   </td>
                 </tr>`
@@ -406,7 +406,34 @@ function renderStoresTab(container, engine) {
   container.querySelectorAll('[data-toggle-store]').forEach((btn) => {
     btn.addEventListener('click', () => {
       const s = engine.state.stores.find((x) => x.id === btn.dataset.toggleStore);
-      if (s) engine.updateStore(s.id, { isActive: !s.isActive });
+      if (!s) return;
+      try {
+        engine.updateStore(s.id, { isActive: !s.isActive });
+        showToast(`Status cabang "${s.name}" diubah`);
+      } catch (err) {
+        showToast(err.message, 'error');
+      }
+    });
+  });
+
+  container.querySelectorAll('[data-del-store]').forEach((btn) => {
+    btn.addEventListener('click', () => {
+      const s = engine.state.stores.find((x) => x.id === btn.dataset.delStore);
+      if (!s) return;
+      openConfirmDialog({
+        title: `Hapus Cabang ${s.name}?`,
+        message: 'Cabang yang belum memiliki transaksi atau stok akan dihapus permanen.',
+        confirmLabel: 'Ya, Hapus',
+        danger: true,
+        onConfirm: () => {
+          try {
+            engine.deleteStore(s.id);
+            showToast(`Cabang "${s.name}" berhasil dihapus`);
+          } catch (err) {
+            showToast(err.message, 'error');
+          }
+        },
+      });
     });
   });
 }
@@ -570,20 +597,31 @@ function renderProductsTab(container, engine) {
   container.querySelectorAll('[data-toggle-color]').forEach((btn) => {
     btn.addEventListener('click', () => {
       const c = (engine.state.iphoneColors || []).find((x) => x.id === btn.dataset.toggleColor);
-      if (c) engine.updateIphoneColor(c.id, { isActive: !c.isActive });
+      if (!c) return;
+      try {
+        engine.updateIphoneColor(c.id, { isActive: !c.isActive });
+        showToast(`Status warna "${c.name}" diubah`);
+      } catch (err) {
+        showToast(err.message, 'error');
+      }
     });
   });
   container.querySelectorAll('[data-del-color]').forEach((btn) => {
     btn.addEventListener('click', () => {
       const c = (engine.state.iphoneColors || []).find((x) => x.id === btn.dataset.delColor);
+      if (!c) return;
       openConfirmDialog({
-        title: `Hapus Warna ${c?.name || ''}?`,
+        title: `Hapus Warna ${c.name}?`,
         message: 'Warna akan dihapus dari pilihan master.',
         confirmLabel: 'Hapus',
         danger: true,
         onConfirm: () => {
-          engine.deleteIphoneColor(c.id);
-          showToast('Warna dihapus');
+          try {
+            engine.deleteIphoneColor(c.id);
+            showToast('Warna dihapus');
+          } catch (err) {
+            showToast(err.message, 'error');
+          }
         },
       });
     });
@@ -616,7 +654,13 @@ function renderProductsTab(container, engine) {
   container.querySelectorAll('[data-toggle-model]').forEach((btn) => {
     btn.addEventListener('click', () => {
       const m = engine.state.productModels.find((x) => x.id === btn.dataset.toggleModel);
-      if (m) engine.toggleProductModel(m.id, !m.isActive);
+      if (!m) return;
+      try {
+        engine.toggleProductModel(m.id, !m.isActive);
+        showToast(`Status model "${m.name}" diubah`);
+      } catch (err) {
+        showToast(err.message, 'error');
+      }
     });
   });
   container.querySelectorAll('[data-del-model]').forEach((btn) => {
@@ -733,7 +777,12 @@ function renderPlatformsTab(container, engine) {
                   <td><strong>${escapeHTML(pltName(r.platformId))}</strong></td>
                   <td>${escapeHTML(pmName(r.paymentMethodId))}</td>
                   <td><span class="badge ${r.requiresSettlement ? 'badge-warning' : 'badge-success'}">${r.requiresSettlement ? `Pending (Estimasi H+${r.settlementDays})` : 'Langsung Cair (H+0)'}</span></td>
-                  <td class="col-actions"><div class="action-group"><button type="button" class="act-btn act-icon act-danger" data-del-rule="${r.id}" title="Hapus Aturan">${icon('trash', 14)}</button></div></td>
+                  <td class="col-actions">
+                    <div class="action-group">
+                      <button type="button" class="act-btn act-icon act-edit" data-edit-rule="${r.id}" title="Edit Aturan">${icon('edit', 14)}</button>
+                      <button type="button" class="act-btn act-icon act-danger" data-del-rule="${r.id}" title="Hapus Aturan">${icon('trash', 14)}</button>
+                    </div>
+                  </td>
                 </tr>`
               )
               .join('') || '<tr><td colspan="4" style="color:var(--muted);text-align:center;padding:20px;">Belum ada aturan kombinasi khusus.</td></tr>'}
@@ -827,14 +876,18 @@ function renderPlatformsTab(container, engine) {
         panel.querySelector('#add-rule-modal')?.addEventListener('submit', (e) => {
           e.preventDefault();
           const fd = new FormData(e.target);
-          engine.setSettlementRule({
-            platformId: fd.get('platformId'),
-            paymentMethodId: fd.get('paymentMethodId'),
-            requiresSettlement: fd.get('requiresSettlement') === '1',
-            settlementDays: Number(fd.get('settlementDays') || 0),
-          });
-          closeModal();
-          showToast('Aturan pencairan disimpan');
+          try {
+            engine.setSettlementRule({
+              platformId: fd.get('platformId'),
+              paymentMethodId: fd.get('paymentMethodId'),
+              requiresSettlement: fd.get('requiresSettlement') === '1',
+              settlementDays: Number(fd.get('settlementDays') || 0),
+            });
+            closeModal();
+            showToast('Aturan pencairan disimpan');
+          } catch (err) {
+            showToast(err.message, 'error');
+          }
         });
       },
     });
@@ -859,13 +912,17 @@ function renderPlatformsTab(container, engine) {
           panel.querySelector('#edit-plt-form')?.addEventListener('submit', (ev) => {
             ev.preventDefault();
             const fd = new FormData(ev.target);
-            engine.updatePlatform(p.id, {
-              name: fd.get('name'),
-              requiresSettlement: fd.get('requiresSettlement') === 'on',
-              settlementDays: Number(fd.get('settlementDays') || 0),
-            });
-            closeModal();
-            showToast('Platform diperbarui');
+            try {
+              engine.updatePlatform(p.id, {
+                name: fd.get('name'),
+                requiresSettlement: fd.get('requiresSettlement') === 'on',
+                settlementDays: Number(fd.get('settlementDays') || 0),
+              });
+              closeModal();
+              showToast('Platform diperbarui');
+            } catch (err) {
+              showToast(err.message, 'error');
+            }
           });
         },
       });
@@ -874,7 +931,13 @@ function renderPlatformsTab(container, engine) {
   container.querySelectorAll('[data-toggle-plt]').forEach((btn) => {
     btn.addEventListener('click', () => {
       const p = engine.state.platforms.find((x) => x.id === btn.dataset.togglePlt);
-      if (p) engine.updatePlatform(p.id, { isActive: !p.isActive });
+      if (!p) return;
+      try {
+        engine.updatePlatform(p.id, { isActive: !p.isActive });
+        showToast(`Status platform "${p.name}" diubah`);
+      } catch (err) {
+        showToast(err.message, 'error');
+      }
     });
   });
   container.querySelectorAll('[data-del-plt]').forEach((btn) => {
@@ -924,7 +987,13 @@ function renderPlatformsTab(container, engine) {
   container.querySelectorAll('[data-toggle-pm]').forEach((btn) => {
     btn.addEventListener('click', () => {
       const m = engine.state.paymentMethods.find((x) => x.id === btn.dataset.togglePm);
-      if (m) engine.togglePaymentMethod(m.id, !m.isActive);
+      if (!m) return;
+      try {
+        engine.togglePaymentMethod(m.id, !m.isActive);
+        showToast(`Status metode "${m.name}" diubah`);
+      } catch (err) {
+        showToast(err.message, 'error');
+      }
     });
   });
   container.querySelectorAll('[data-del-pm]').forEach((btn) => {
@@ -947,6 +1016,51 @@ function renderPlatformsTab(container, engine) {
     });
   });
 
+  container.querySelectorAll('[data-edit-rule]').forEach((btn) => {
+    btn.addEventListener('click', () => {
+      const r = engine.state.settlementRules.find((x) => x.id === btn.dataset.editRule);
+      if (!r) return;
+      openModal({
+        title: `Edit Aturan — ${pltName(r.platformId)} × ${pmName(r.paymentMethodId)}`,
+        size: 'sm',
+        bodyHTML: `
+          <form id="edit-rule-modal" class="form-grid">
+            <div class="form-field full">
+              <label>Status Pencairan</label>
+              <select class="input" name="requiresSettlement">
+                <option value="1" ${r.requiresSettlement ? 'selected' : ''}>Pending (H+N)</option>
+                <option value="0" ${!r.requiresSettlement ? 'selected' : ''}>Langsung Cair (H+0)</option>
+              </select>
+            </div>
+            <div class="form-field full">
+              <label>Estimasi Hari (H+)</label>
+              <input class="input" type="number" min="0" name="settlementDays" value="${r.settlementDays || 0}" />
+            </div>
+          </form>
+        `,
+        footerHTML: `<button type="button" class="btn btn-secondary" data-modal-close>Batal</button><button type="submit" form="edit-rule-modal" class="btn btn-primary">Simpan</button>`,
+        onMount: (panel) => {
+          panel.querySelector('#edit-rule-modal')?.addEventListener('submit', (ev) => {
+            ev.preventDefault();
+            const fd = new FormData(ev.target);
+            try {
+              engine.setSettlementRule({
+                platformId: r.platformId,
+                paymentMethodId: r.paymentMethodId,
+                requiresSettlement: fd.get('requiresSettlement') === '1',
+                settlementDays: Number(fd.get('settlementDays') || 0),
+              });
+              closeModal();
+              showToast('Aturan pencairan diperbarui');
+            } catch (err) {
+              showToast(err.message, 'error');
+            }
+          });
+        },
+      });
+    });
+  });
+
   container.querySelectorAll('[data-del-rule]').forEach((btn) => {
     btn.addEventListener('click', () => {
       openConfirmDialog({
@@ -955,8 +1069,12 @@ function renderPlatformsTab(container, engine) {
         confirmLabel: 'Ya, Hapus',
         danger: true,
         onConfirm: () => {
-          engine.deleteSettlementRule(btn.dataset.delRule);
-          showToast('Aturan pencairan berhasil dihapus');
+          try {
+            engine.deleteSettlementRule(btn.dataset.delRule);
+            showToast('Aturan pencairan berhasil dihapus');
+          } catch (err) {
+            showToast(err.message, 'error');
+          }
         },
       });
     });
@@ -993,6 +1111,7 @@ function renderAccountsSettingsTab(container, engine) {
                     <div class="action-group">
                       <button type="button" class="act-btn act-icon act-edit" data-edit-acc="${a.id}" title="Edit Akun">${icon('edit', 14)}</button>
                       <button type="button" class="act-btn act-neutral" data-toggle-acc="${a.id}">${a.isActive ? 'Nonaktif' : 'Aktif'}</button>
+                      <button type="button" class="act-btn act-icon act-danger" data-del-acc="${a.id}" title="Hapus Akun">${icon('trash', 14)}</button>
                     </div>
                   </td>
                 </tr>`
@@ -1104,7 +1223,34 @@ function renderAccountsSettingsTab(container, engine) {
   container.querySelectorAll('[data-toggle-acc]').forEach((btn) => {
     btn.addEventListener('click', () => {
       const a = engine.state.accounts.find((x) => x.id === btn.dataset.toggleAcc);
-      if (a) engine.toggleAccount(a.id, !a.isActive);
+      if (!a) return;
+      try {
+        engine.toggleAccount(a.id, !a.isActive);
+        showToast(`Status akun "${a.name}" diubah`);
+      } catch (err) {
+        showToast(err.message, 'error');
+      }
+    });
+  });
+
+  container.querySelectorAll('[data-del-acc]').forEach((btn) => {
+    btn.addEventListener('click', () => {
+      const a = engine.state.accounts.find((x) => x.id === btn.dataset.delAcc);
+      if (!a) return;
+      openConfirmDialog({
+        title: `Hapus Akun ${a.name}?`,
+        message: 'Akun kas/rekening yang belum digunakan dalam transaksi akan dihapus permanen.',
+        confirmLabel: 'Ya, Hapus',
+        danger: true,
+        onConfirm: () => {
+          try {
+            engine.deleteAccount(a.id);
+            showToast(`Akun "${a.name}" berhasil dihapus`);
+          } catch (err) {
+            showToast(err.message, 'error');
+          }
+        },
+      });
     });
   });
 }
@@ -1195,7 +1341,13 @@ function renderCategoriesTab(container, engine) {
   container.querySelectorAll('[data-toggle-cat]').forEach((btn) => {
     btn.addEventListener('click', () => {
       const c = engine.state.expenseCategories.find((x) => x.id === btn.dataset.toggleCat);
-      if (c) engine.toggleExpenseCategory(c.id, !c.isActive);
+      if (!c) return;
+      try {
+        engine.toggleExpenseCategory(c.id, !c.isActive);
+        showToast(`Status kategori "${c.name}" diubah`);
+      } catch (err) {
+        showToast(err.message, 'error');
+      }
     });
   });
   container.querySelectorAll('[data-del-cat]').forEach((btn) => {
@@ -1223,6 +1375,7 @@ function renderCategoriesTab(container, engine) {
    8. PENGGUNA & HAK AKSES (Modal-First CRUD, Dipisah Master vs Karyawan)
    ========================================================================= */
 function renderUsersTab(container, engine) {
+  const currentUser = engine.getCurrentUser();
   const storeName = (id) => engine.state.stores.find((s) => s.id === id)?.name || id;
   const masterUsers = engine.state.users.filter((u) => u.role === 'owner');
   const staffUsers = engine.state.users.filter((u) => u.role !== 'owner');
@@ -1234,7 +1387,7 @@ function renderUsersTab(container, engine) {
           .map(
             (u) => `<tr>
               <td>
-                <strong>${escapeHTML(u.displayName)}</strong>
+                <strong>${escapeHTML(u.displayName)}</strong>${u.id === engine.state.currentUserId ? ' <span class="badge badge-info" style="font-size:10px;padding:1px 6px;">Anda</span>' : ''}
                 <div class="mono" style="font-size:11.5px;color:var(--muted);">${escapeHTML(u.email || '-')}</div>
               </td>
               <td>
@@ -1249,7 +1402,7 @@ function renderUsersTab(container, engine) {
               <td class="col-actions">
                 <div class="action-group">
                   <button type="button" class="act-btn act-icon act-edit" data-edit-usr="${u.id}" title="Edit Akun & Password">${icon('edit', 14)}</button>
-                  <button type="button" class="act-btn act-neutral" data-toggle-usr="${u.id}">${u.isActive ? 'Nonaktif' : 'Aktif'}</button>
+                  ${u.id !== engine.state.currentUserId ? `<button type="button" class="act-btn act-neutral" data-toggle-usr="${u.id}">${u.isActive ? 'Nonaktif' : 'Aktif'}</button>` : ''}
                   ${u.id !== engine.state.currentUserId ? `<button type="button" class="act-btn act-icon act-danger" data-del-usr="${u.id}" title="Hapus Akun">${icon('trash', 14)}</button>` : ''}
                 </div>
               </td>
@@ -1258,6 +1411,39 @@ function renderUsersTab(container, engine) {
           .join('');
 
   container.innerHTML = `
+    <div class="card" style="margin-bottom:16px;">
+      <div class="card-header">
+        <div>
+          <div class="card-title">Akun Saya (Ganti Nama &amp; Password Master)</div>
+          <div class="card-desc">Ubah nama tampilan, email login, atau password akun Anda sendiri langsung dari sini.</div>
+        </div>
+        <span class="badge badge-primary">Master Aktif</span>
+      </div>
+      <div class="card-body">
+        <form id="my-master-profile-form" class="form-grid cols-2">
+          <div class="form-field">
+            <label>Nama Tampilan <span class="req">*</span></label>
+            <input class="input" name="displayName" value="${escapeHTML(currentUser?.displayName || '')}" placeholder="Nama lengkap Anda" required />
+          </div>
+          <div class="form-field">
+            <label>Email Login <span class="req">*</span></label>
+            <input class="input" type="email" name="email" value="${escapeHTML(currentUser?.email || '')}" placeholder="email@toko.id" required />
+          </div>
+          <div class="form-field">
+            <label>Password Baru (Opsional)</label>
+            <input class="input" type="password" name="newPassword" minlength="6" placeholder="Kosongkan jika tidak ganti password" autocomplete="new-password" />
+          </div>
+          <div class="form-field">
+            <label>Konfirmasi Password Baru</label>
+            <input class="input" type="password" name="confirmPassword" minlength="6" placeholder="Ulangi password baru" autocomplete="new-password" />
+          </div>
+          <div class="form-field full" style="align-items:flex-end;">
+            <button type="submit" class="btn btn-primary" id="btn-save-my-master-profile">${icon('checkCircle', 15)} Simpan Perubahan Akun Saya</button>
+          </div>
+        </form>
+      </div>
+    </div>
+
     <div style="display:flex;justify-content:space-between;align-items:center;gap:12px;flex-wrap:wrap;margin-bottom:14px;">
       <div>
         <div style="font-size:15px;font-weight:700;">Manajemen Akun &amp; Pembatasan Cabang</div>
@@ -1297,6 +1483,28 @@ function renderUsersTab(container, engine) {
     </div>
   `;
 
+  container.querySelector('#my-master-profile-form')?.addEventListener('submit', async (e) => {
+    e.preventDefault();
+    const fd = new FormData(e.target);
+    const displayName = String(fd.get('displayName') || '').trim();
+    const email = String(fd.get('email') || '').trim().toLowerCase();
+    const newPassword = String(fd.get('newPassword') || '').trim();
+    const confirmPassword = String(fd.get('confirmPassword') || '').trim();
+    if (newPassword && newPassword !== confirmPassword) {
+      showToast('Konfirmasi password baru tidak cocok', 'error');
+      return;
+    }
+    const btn = container.querySelector('#btn-save-my-master-profile');
+    if (btn) btn.disabled = true;
+    try {
+      await appStore.updateOwnAccount({ displayName, email, newPassword });
+      showToast(newPassword ? 'Nama & password akun Anda berhasil diperbarui' : 'Profil akun Anda berhasil diperbarui');
+    } catch (err) {
+      showToast(err.message, 'error');
+      if (btn) btn.disabled = false;
+    }
+  });
+
   container.querySelector('#btn-open-add-user')?.addEventListener('click', () => {
     openModal({
       title: 'Buat Akun Master / Karyawan Cabang',
@@ -1332,11 +1540,11 @@ function renderUsersTab(container, engine) {
         roleSel?.addEventListener('change', () => {
           if (storesWrap) storesWrap.style.display = roleSel.value === 'owner' ? 'none' : 'flex';
         });
-        panel.querySelector('#add-user-modal')?.addEventListener('submit', (e) => {
+        panel.querySelector('#add-user-modal')?.addEventListener('submit', async (e) => {
           e.preventDefault();
           const fd = new FormData(e.target);
           try {
-            engine.addUser({
+            await appStore.createAccountWithCloudSync({
               displayName: fd.get('displayName'),
               email: fd.get('email'),
               password: fd.get('password'),
@@ -1387,11 +1595,11 @@ function renderUsersTab(container, engine) {
         `,
         footerHTML: `<button type="button" class="btn btn-secondary" data-modal-close>Batal</button><button type="submit" form="edit-usr-form" class="btn btn-primary">Simpan</button>`,
         onMount: (panel) => {
-          panel.querySelector('#edit-usr-form')?.addEventListener('submit', (ev) => {
+          panel.querySelector('#edit-usr-form')?.addEventListener('submit', async (ev) => {
             ev.preventDefault();
             const fd = new FormData(ev.target);
             try {
-              engine.updateUser(u.id, {
+              await appStore.updateAccountWithCloudSync(u.id, {
                 displayName: fd.get('displayName'),
                 email: fd.get('email'),
                 password: fd.get('password'),
@@ -1445,7 +1653,7 @@ function renderUsersTab(container, engine) {
    9. BACKUP, AUDIT LOG & SUPABASE
    ========================================================================= */
 function renderBackupAuditTab(container, engine) {
-  const env = getEnvConfig();
+  const isCloudConnected = supabaseAdapter.isSupabaseMode();
   container.innerHTML = `
     <div class="grid-2" style="margin-bottom:16px;">
       <div class="card">
@@ -1465,7 +1673,6 @@ function renderBackupAuditTab(container, engine) {
           </div>
           <hr style="border:none;border-top:1px solid var(--border);margin:4px 0;" />
           <div style="display:flex;gap:8px;flex-wrap:wrap;">
-            <button type="button" class="btn btn-secondary btn-sm" id="btn-load-demo">Muat Data Simulasi</button>
             <button type="button" class="btn btn-danger btn-sm" id="btn-clear-keep-settings">Kosongkan Data (Simpan Pengaturan)</button>
             <button type="button" class="btn btn-secondary btn-sm" id="btn-reset-clean">Reset Total Semua</button>
           </div>
@@ -1475,39 +1682,24 @@ function renderBackupAuditTab(container, engine) {
       <div class="card">
         <div class="card-header">
           <div>
-            <div class="card-title">Koneksi Supabase Cloud</div>
-            <div class="card-desc">Project URL &amp; Publishable Key (<code>sb_publishable_...</code>). Secret Key disimpan aman di <code>.env</code> server.</div>
+            <div class="card-title">Sinkronisasi Cloud &amp; Database</div>
+            <div class="card-desc">Aplikasi berjalan online otomatis dan menyinkronkan data ke cloud secara berkala.</div>
           </div>
-          <span class="badge ${env.mode === 'supabase' ? 'badge-success' : 'badge-neutral'}">${env.mode === 'supabase' ? 'Terhubung' : 'Lokal'}</span>
+          <span class="badge ${isCloudConnected ? 'badge-success' : 'badge-neutral'}">${isCloudConnected ? 'Online Aktif' : 'Siap Online'}</span>
         </div>
-        <div class="card-body">
-          <form id="supabase-cfg-form" class="form-grid">
-            <div class="form-field full">
-              <label>Mode Penyimpanan</label>
-              <select class="input" name="mode">
-                <option value="supabase" ${env.mode === 'supabase' ? 'selected' : ''}>Mode Supabase PostgreSQL &amp; Auth</option>
-                <option value="local" ${env.mode === 'local' ? 'selected' : ''}>Mode Lokal (Offline / Browser)</option>
-              </select>
-            </div>
-            <div class="form-field full">
-              <label>Supabase Project URL</label>
-              <input class="input" name="supabaseUrl" placeholder="https://xxxx.supabase.co" value="${escapeHTML(env.supabaseUrl || '')}" />
-            </div>
-            <div class="form-field full">
-              <label>Supabase Publishable Key</label>
-              <input class="input mono" name="supabaseAnonKey" placeholder="sb_publishable_..." value="${escapeHTML(env.supabaseAnonKey || '')}" />
-            </div>
-            <div class="form-field full" style="flex-direction:row;justify-content:space-between;align-items:center;gap:8px;flex-wrap:wrap;">
-              <div style="display:flex;gap:6px;flex-wrap:wrap;">
-                <button type="button" class="btn btn-secondary btn-sm" id="btn-copy-sb-sql">${icon('copy', 13)} Salin SQL</button>
-                <button type="button" class="btn btn-secondary btn-sm" id="btn-sync-sb">${icon('repeat', 13)} Sinkron</button>
-              </div>
-              <div style="display:flex;gap:6px;flex-wrap:wrap;">
-                <button type="button" class="btn btn-secondary btn-sm" id="btn-test-sb">Uji Koneksi</button>
-                <button type="submit" class="btn btn-primary btn-sm">Simpan</button>
-              </div>
-            </div>
-          </form>
+        <div class="card-body" style="display:flex;flex-direction:column;gap:12px;">
+          <div style="font-size:12.5px;color:var(--muted);">
+            ${
+              appStore.lastCloudSyncAt
+                ? `Sinkronisasi terakhir: <strong>${formatDateTimeID(appStore.lastCloudSyncAt)}</strong>`
+                : 'Klik <strong>Sinkronkan Sekarang</strong> untuk memastikan seluruh data &amp; pengaturan tersimpan ke server.'
+            }
+          </div>
+          <div style="display:flex;gap:8px;flex-wrap:wrap;">
+            <button type="button" class="btn btn-primary btn-sm" id="btn-sync-sb">${icon('repeat', 13)} Sinkronkan Sekarang</button>
+            <button type="button" class="btn btn-secondary btn-sm" id="btn-test-sb">Uji Koneksi Server</button>
+            <button type="button" class="btn btn-secondary btn-sm" id="btn-copy-sb-sql">${icon('copy', 13)} Salin SQL Schema</button>
+          </div>
         </div>
       </div>
     </div>
@@ -1553,7 +1745,7 @@ function renderBackupAuditTab(container, engine) {
     reader.onload = () => {
       openConfirmDialog({
         title: 'Pulihkan Backup JSON?',
-        message: 'Seluruh data lokal saat ini akan diganti dengan isi file backup. Neraca akan diverifikasi otomatis sebelum diterapkan.',
+        message: 'Seluruh data saat ini akan diganti dengan isi file backup. Neraca akan diverifikasi otomatis sebelum diterapkan.',
         confirmLabel: 'Ya, Pulihkan',
         onConfirm: () => {
           try {
@@ -1568,22 +1760,10 @@ function renderBackupAuditTab(container, engine) {
     reader.readAsText(file);
   });
 
-  container.querySelector('#btn-load-demo')?.addEventListener('click', () => {
-    openConfirmDialog({
-      title: 'Muat Data Simulasi Demo?',
-      message: 'Data lokal saat ini akan diganti dengan dataset simulasi iStock lengkap.',
-      confirmLabel: 'Muat Data Demo',
-      onConfirm: () => {
-        appStore.loadDemoDataset();
-        showToast('Dataset simulasi demo berhasil dimuat');
-      },
-    });
-  });
-
   container.querySelector('#btn-clear-keep-settings')?.addEventListener('click', () => {
     openConfirmDialog({
       title: 'Kosongkan Semua Data Kecuali Pengaturan?',
-      message: 'Seluruh data stok IMEI, penjualan, barter, reseller, pencairan dana, pengeluaran, mutasi, stock opname, jurnal & audit log akan dikosongkan. Semua Pengaturan (identitas bisnis, cabang, model, warna, dropdown PJ/Tipper/Supplier, platform, metode bayar, rekening, kategori & akun pengguna) tetap aman.',
+      message: 'Seluruh data stok IMEI, penjualan, barter, reseller, pencairan dana, pengeluaran, mutasi, stock opname, jurnal & audit log akan dikosongkan. Semua Pengaturan (identitas bisnis, cabang, model, warna, asal unit, kapasitas, dropdown PJ/Tipper/Supplier, platform, metode bayar, rekening, kategori & akun pengguna) tetap aman.',
       confirmLabel: 'Ya, Kosongkan Data',
       danger: true,
       onConfirm: () => {
@@ -1596,29 +1776,14 @@ function renderBackupAuditTab(container, engine) {
   container.querySelector('#btn-reset-clean')?.addEventListener('click', () => {
     openConfirmDialog({
       title: 'Reset ke Bisnis Kosong?',
-      message: 'Semua data simulasi akan dihapus sehingga Anda dapat menginput cabang, akun, dan transaksi asli dari nol.',
+      message: 'Semua data akan dikosongkan agar Anda bisa mengisi cabang, rekening, dan transaksi dari awal.',
       confirmLabel: 'Reset Bersih',
       danger: true,
       onConfirm: () => {
-        appStore.resetToCleanBusiness();
+        appStore.resetToCleanBusiness(engine.state.business?.name || 'iStock Store');
         showToast('Sistem direset ke data bisnis kosong');
       },
     });
-  });
-
-  container.querySelector('#supabase-cfg-form')?.addEventListener('submit', (e) => {
-    e.preventDefault();
-    const fd = new FormData(e.target);
-    try {
-      saveEnvConfig({
-        mode: fd.get('mode'),
-        supabaseUrl: String(fd.get('supabaseUrl') || '').trim(),
-        supabaseAnonKey: String(fd.get('supabaseAnonKey') || '').trim(),
-      });
-      showToast('Konfigurasi koneksi berhasil disimpan');
-    } catch (err) {
-      showToast(err.message, 'error');
-    }
   });
 
   container.querySelector('#btn-test-sb')?.addEventListener('click', async () => {
@@ -1636,7 +1801,7 @@ function renderBackupAuditTab(container, engine) {
       if (!r.ok) throw new Error('File SQL setup tidak ditemukan');
       const sql = await r.text();
       await navigator.clipboard.writeText(sql);
-      showToast('SQL Setup disalin! Tempel & klik Run di Supabase SQL Editor.');
+      showToast('SQL Setup disalin! Tempel & klik Run di SQL Editor.');
     } catch (err) {
       showToast(err.message, 'error');
     }
@@ -1645,8 +1810,8 @@ function renderBackupAuditTab(container, engine) {
   container.querySelector('#btn-sync-sb')?.addEventListener('click', async () => {
     try {
       const ok = await appStore.pushToCloud(engine.state, { silent: false });
-      if (ok) showToast('Data berhasil disinkronkan ke Supabase Cloud!');
-      else showToast('Tabel istock_cloud_state belum dibuat. Klik "Salin SQL" lalu jalankan di Supabase SQL Editor.', 'warning');
+      if (ok) showToast('Data berhasil disinkronkan ke server cloud!');
+      else showToast('Tabel sinkronisasi cloud belum siap. Klik "Salin SQL Schema" lalu jalankan di SQL Editor.', 'warning');
     } catch (err) {
       showToast(err.message, 'error');
     }
@@ -1657,6 +1822,16 @@ function renderBackupAuditTab(container, engine) {
    MASTER DROPDOWN: PJ, TIPPER & SUPPLIER
    ========================================================================= */
 function renderDropdownsTab(container, engine) {
+  const unitOrigins = [...new Set([
+    ...(engine.state.unitOrigins || []),
+    ...(engine.state.inventoryUnits || []).map((u) => u.originType).filter(Boolean),
+  ])];
+
+  const storageOptions = [...new Set([
+    ...(engine.state.storageOptions || []),
+    ...(engine.state.inventoryUnits || []).map((u) => u.storage).filter(Boolean),
+  ])];
+
   const pjs = [...new Set([
     ...(engine.state.resellerPjs || []),
     ...(engine.state.resellerOrders || []).map((r) => r.pj).filter(Boolean),
@@ -1716,11 +1891,33 @@ function renderDropdownsTab(container, engine) {
 
   container.innerHTML = `
     <div style="display:flex;flex-direction:column;gap:16px;">
+      <div class="grid-2">
+        ${renderMasterListCard({
+          idPrefix: 'origin',
+          title: 'Dropdown Jenis / Asal Unit (iBox, Inter, Cukai)',
+          desc: 'Pilihan asal/garansi unit yang muncul di Form Barang Masuk, Edit Unit & Filter Inventory.',
+          placeholder: 'Tambah jenis baru (misal: iBox, Inter, Cukai, Digimap)...',
+          btnLabel: 'Tambah Jenis',
+          items: unitOrigins,
+          emptyText: 'Belum ada jenis unit. Tambahkan iBox, Inter, atau Cukai di atas.',
+        })}
+
+        ${renderMasterListCard({
+          idPrefix: 'storage',
+          title: 'Dropdown Kapasitas Internal',
+          desc: 'Pilihan kapasitas penyimpanan iPhone yang dipakai di Barang Masuk, Barter & Reseller.',
+          placeholder: 'Tambah kapasitas (misal: 128 GB, 256 GB, 1 TB)...',
+          btnLabel: 'Tambah Kapasitas',
+          items: storageOptions,
+          emptyText: 'Belum ada daftar kapasitas internal.',
+        })}
+      </div>
+
       ${renderMasterListCard({
         idPrefix: 'pj',
         title: 'Dropdown PJ (Penanggung Jawab)',
         desc: 'Daftar pilihan PJ yang otomatis muncul di form Input & Edit List Barang Reseller.',
-        placeholder: 'Ketik nama PJ baru (contoh: Raka, Dina)...',
+        placeholder: 'Ketik nama PJ baru...',
         btnLabel: 'Tambah PJ',
         items: pjs,
         emptyText: 'Belum ada data PJ. Tambahkan nama PJ di kolom atas.',
@@ -1749,21 +1946,33 @@ function renderDropdownsTab(container, engine) {
   `;
 
   const addHandlers = {
+    origin: (v) => engine.addUnitOrigin(v),
+    storage: (v) => engine.addStorageOption(v),
     pj: (v) => engine.addResellerPj(v),
     tipper: (v) => engine.addResellerTipper(v),
     supplier: (v) => engine.addResellerSupplier(v),
   };
   const updateHandlers = {
+    origin: (o, n) => engine.updateUnitOrigin(o, n),
+    storage: (o, n) => engine.updateStorageOption(o, n),
     pj: (o, n) => engine.updateResellerPj(o, n),
     tipper: (o, n) => engine.updateResellerTipper(o, n),
     supplier: (o, n) => engine.updateResellerSupplier(o, n),
   };
   const deleteHandlers = {
+    origin: (v) => engine.deleteUnitOrigin(v),
+    storage: (v) => engine.deleteStorageOption(v),
     pj: (v) => engine.deleteResellerPj(v),
     tipper: (v) => engine.deleteResellerTipper(v),
     supplier: (v) => engine.deleteResellerSupplier(v),
   };
-  const labelMap = { pj: 'PJ', tipper: 'Tipper', supplier: 'Supplier' };
+  const labelMap = {
+    origin: 'Jenis / Asal Unit',
+    storage: 'Kapasitas Internal',
+    pj: 'PJ',
+    tipper: 'Tipper',
+    supplier: 'Supplier',
+  };
 
   container.querySelectorAll('[data-dd-add]').forEach((form) => {
     form.addEventListener('submit', (e) => {
@@ -1828,9 +2037,13 @@ function renderDropdownsTab(container, engine) {
         confirmLabel: 'Ya, Hapus',
         danger: true,
         onConfirm: () => {
-          deleteHandlers[kind](val);
-          showToast(`${labelMap[kind]} "${val}" dihapus dari dropdown`);
-          renderDropdownsTab(container, engine);
+          try {
+            deleteHandlers[kind](val);
+            showToast(`${labelMap[kind]} "${val}" dihapus dari dropdown`);
+            renderDropdownsTab(container, engine);
+          } catch (err) {
+            showToast(err.message, 'error');
+          }
         },
       });
     });

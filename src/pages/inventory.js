@@ -32,14 +32,26 @@ import {
 } from '../components/ui.js';
 import { UNSOLD_UNIT_STATUSES } from '../services/engine.js';
 
-const STORAGE_OPTIONS = ['64 GB', '128 GB', '256 GB', '512 GB', '1 TB', '2 TB', 'Lainnya'];
 const PAGE_SIZE = 10;
+
+function getStorageOptions(engine) {
+  const fromMaster = engine.state.storageOptions || [];
+  const fromUnits = (engine.state.inventoryUnits || []).map((u) => u.storage).filter(Boolean);
+  return [...new Set([...fromMaster, ...fromUnits])];
+}
+
+function getOriginOptions(engine) {
+  const fromMaster = engine.state.unitOrigins || [];
+  const fromUnits = (engine.state.inventoryUnits || []).map((u) => u.originType).filter(Boolean);
+  return [...new Set([...fromMaster, ...fromUnits])];
+}
 
 const viewState = {
   search: '',
   receiveSearch: '',
   model: '',
   storage: '',
+  origin: '',
   color: '',
   status: '',
   page: 1,
@@ -124,7 +136,7 @@ function renderReceiveScreen(container, ctx) {
   const filtered = sortRowsBy(
     incomingAll.filter((u) => {
       if (!q) return true;
-      const hay = `${u.modelName} ${u.storage} ${u.color} ${u.imei1} ${u.imei2} ${u.description || ''} ${storeName(u.purchaseStoreId)}`.toLowerCase();
+      const hay = `${u.modelName} ${u.storage} ${u.color} ${u.originType || ''} ${u.imei1} ${u.imei2} ${u.description || ''} ${storeName(u.purchaseStoreId)}`.toLowerCase();
       return hay.includes(q);
     }),
     receiveSort,
@@ -232,7 +244,10 @@ function renderReceiveScreen(container, ctx) {
                         </td>
                         <td style="white-space:nowrap;">${formatDateID(u.receivedDate)}</td>
                         <td>
-                          <div style="font-weight:700;">${escapeHTML(u.modelName)}</div>
+                          <div style="font-weight:700;display:flex;align-items:center;gap:6px;flex-wrap:wrap;">
+                            <span>${escapeHTML(u.modelName)}</span>
+                            ${u.originType ? `<span class="badge badge-info" style="font-size:10.5px;padding:1px 7px;">${escapeHTML(u.originType)}</span>` : ''}
+                          </div>
                           <div style="font-size:12px;color:var(--muted);">${escapeHTML(u.storage)} · ${escapeHTML(u.color)}${u.batteryHealth !== null ? ` · BH ${u.batteryHealth}%` : ''}</div>
                         </td>
                         <td>
@@ -326,16 +341,19 @@ function renderUnitListTab(container, ctx) {
 
   const uniqueModels = [...new Set(accessibleUnits.map((u) => u.modelName))].sort();
   const uniqueColors = [...new Set(accessibleUnits.map((u) => u.color))].sort();
+  const storageOptions = getStorageOptions(engine);
+  const originOptions = getOriginOptions(engine);
 
   const filtered = sortRowsBy(
     accessibleUnits.filter((u) => {
       if (viewState.status && u.status !== viewState.status) return false;
       if (viewState.model && u.modelName !== viewState.model) return false;
       if (viewState.storage && u.storage !== viewState.storage) return false;
+      if (viewState.origin && (u.originType || '') !== viewState.origin) return false;
       if (viewState.color && u.color !== viewState.color) return false;
       if (viewState.search.trim()) {
         const q = viewState.search.trim().toLowerCase();
-        const hay = `${u.modelName} ${u.storage} ${u.color} ${u.imei1} ${u.imei2} ${u.description}`.toLowerCase();
+        const hay = `${u.modelName} ${u.storage} ${u.color} ${u.originType || ''} ${u.imei1} ${u.imei2} ${u.description}`.toLowerCase();
         if (!hay.includes(q)) return false;
       }
       return true;
@@ -409,7 +427,11 @@ function renderUnitListTab(container, ctx) {
             </select>
             <select class="input" id="inv-filter-storage" style="width:auto;min-width:105px;">
               <option value="">Internal</option>
-              ${STORAGE_OPTIONS.map((st) => `<option value="${escapeHTML(st)}" ${viewState.storage === st ? 'selected' : ''}>${escapeHTML(st)}</option>`).join('')}
+              ${storageOptions.map((st) => `<option value="${escapeHTML(st)}" ${viewState.storage === st ? 'selected' : ''}>${escapeHTML(st)}</option>`).join('')}
+            </select>
+            <select class="input" id="inv-filter-origin" style="width:auto;min-width:115px;">
+              <option value="">Semua Jenis</option>
+              ${originOptions.map((og) => `<option value="${escapeHTML(og)}" ${viewState.origin === og ? 'selected' : ''}>${escapeHTML(og)}</option>`).join('')}
             </select>
             <select class="input" id="inv-filter-color" style="width:auto;min-width:110px;">
               <option value="">Warna</option>
@@ -463,7 +485,10 @@ function renderUnitListTab(container, ctx) {
                         </td>
                         <td>${formatDateID(u.receivedDate)}</td>
                         <td>
-                          <div style="font-weight:700;">${escapeHTML(u.modelName)}</div>
+                          <div style="font-weight:700;display:flex;align-items:center;gap:6px;flex-wrap:wrap;">
+                            <span>${escapeHTML(u.modelName)}</span>
+                            ${u.originType ? `<span class="badge badge-info" style="font-size:10.5px;padding:1px 7px;">${escapeHTML(u.originType)}</span>` : ''}
+                          </div>
                           <div style="font-size:12px;color:var(--muted);">${escapeHTML(u.storage)} · ${escapeHTML(u.color)}${u.batteryHealth !== null ? ` · BH ${u.batteryHealth}%` : ''}</div>
                         </td>
                         <td>
@@ -525,6 +550,11 @@ function renderUnitListTab(container, ctx) {
   });
   container.querySelector('#inv-filter-storage')?.addEventListener('change', (e) => {
     viewState.storage = e.target.value;
+    viewState.page = 1;
+    renderUnitListTab(container, ctx);
+  });
+  container.querySelector('#inv-filter-origin')?.addEventListener('change', (e) => {
+    viewState.origin = e.target.value;
     viewState.page = 1;
     renderUnitListTab(container, ctx);
   });
@@ -623,6 +653,7 @@ function openUnitDetailModal(unitId, engine) {
       <div class="form-section">
         <div class="form-grid">
           <div><div class="field-hint">Tanggal Masuk</div><strong>${formatDateID(u.receivedDate)}</strong></div>
+          <div><div class="field-hint">Jenis / Asal Unit</div><strong>${escapeHTML(u.originType || '-')}</strong></div>
           <div><div class="field-hint">Lokasi Saat Ini</div><strong>${escapeHTML(storeName(u.currentStoreId))}</strong></div>
           <div><div class="field-hint">Lokasi Pembelian Awal</div><strong>${escapeHTML(storeName(u.purchaseStoreId))}</strong></div>
           <div><div class="field-hint">Kondisi / Battery Health</div><strong>${escapeHTML(u.conditionGrade || '-')} ${u.batteryHealth !== null ? `(${u.batteryHealth}%)` : ''}</strong></div>
@@ -680,6 +711,8 @@ function openEditUnitModal(unitId, engine) {
   const canViewCost = engine.hasPermission('viewCost');
   const accounts = engine.state.accounts.filter((a) => a.isActive);
   const methods = engine.state.paymentMethods.filter((m) => m.isActive);
+  const storageOptions = getStorageOptions(engine);
+  const originOptions = getOriginOptions(engine);
   const isRegularPurchase = !u.sourceSaleId;
 
   openModal({
@@ -709,8 +742,17 @@ function openEditUnitModal(unitId, engine) {
           <div class="form-field">
             <label>Internal</label>
             <select class="input" name="storage">
-              ${STORAGE_OPTIONS.map((s) => `<option value="${escapeHTML(s)}" ${u.storage === s ? 'selected' : ''}>${escapeHTML(s)}</option>`).join('')}
+              ${storageOptions.map((s) => `<option value="${escapeHTML(s)}" ${u.storage === s ? 'selected' : ''}>${escapeHTML(s)}</option>`).join('')}
             </select>
+          </div>
+          <div class="form-field">
+            <label>Jenis / Asal Unit (Inter / iBox / Cukai)</label>
+            ${renderCombobox({
+              name: 'originType',
+              value: u.originType || '',
+              placeholder: 'Pilih jenis unit...',
+              options: originOptions,
+            })}
           </div>
           <div class="form-field">
             <label>Warna <span class="req">*</span></label>
@@ -811,6 +853,7 @@ function openEditUnitModal(unitId, engine) {
           modelName: fd.get('modelName'),
           storage: fd.get('storage'),
           color: fd.get('color'),
+          originType: fd.get('originType'),
           imei1: fd.get('imei1'),
           imei2: fd.get('imei2'),
           batteryHealth: fd.get('batteryHealth'),
@@ -828,7 +871,7 @@ function openEditUnitModal(unitId, engine) {
         openSavePreviewModal({
           title: 'Pratinjau Perubahan Unit',
           rows: [
-            { label: 'Unit', value: `${patch.modelName} ${patch.storage} (${patch.color})` },
+            { label: 'Unit', value: `${patch.modelName} ${patch.storage} (${patch.color})${patch.originType ? ` · ${patch.originType}` : ''}` },
             { label: 'IMEI 1 / 2', value: `${patch.imei1}${patch.imei2 ? ` / ${patch.imei2}` : ''}` },
             { label: 'Status Kesiapan', value: patch.status === 'AVAILABLE' ? 'Siap Jual' : patch.status === 'MAINTENANCE' ? 'Maintenance' : 'Belum Siap Jual' },
             ...(isRegularPurchase && canViewCost ? [{ label: 'Harga Modal', value: formatIDR(patch.purchasePrice), num: true, highlight: true }] : []),
@@ -852,6 +895,8 @@ function openReceiveUnitModal(engine, navigate) {
   const stores = engine.getAccessibleStores();
   const models = engine.state.productModels.filter((m) => m.isActive);
   const colors = (engine.state.iphoneColors || []).filter((c) => c.isActive);
+  const storageOptions = getStorageOptions(engine);
+  const originOptions = getOriginOptions(engine);
   const methods = engine.state.paymentMethods.filter((m) => m.isActive);
   const accounts = engine.state.accounts
     .filter((a) => a.isActive)
@@ -900,7 +945,7 @@ function openReceiveUnitModal(engine, navigate) {
             <div class="form-field">
               <label>Varian Internal <span class="req">*</span></label>
               <select class="input" name="storage" required>
-                ${STORAGE_OPTIONS.map((st) => `<option value="${escapeHTML(st)}" ${st === '256 GB' ? 'selected' : ''}>${escapeHTML(st)}</option>`).join('')}
+                ${storageOptions.map((st, idx) => `<option value="${escapeHTML(st)}" ${st === '256 GB' || (!storageOptions.includes('256 GB') && idx === 0) ? 'selected' : ''}>${escapeHTML(st)}</option>`).join('')}
               </select>
             </div>
             <div class="form-field">
@@ -909,6 +954,16 @@ function openReceiveUnitModal(engine, navigate) {
                 name: 'color',
                 placeholder: 'Pilih atau ketik warna iPhone...',
                 options: colors.map((c) => ({ label: c.name, value: c.name, hex: c.hex })),
+                required: true,
+              })}
+            </div>
+            <div class="form-field">
+              <label>Jenis / Asal Unit (iBox / Inter / Cukai) <span class="req">*</span></label>
+              ${renderCombobox({
+                name: 'originType',
+                value: originOptions[0] || '',
+                placeholder: 'Pilih iBox / Inter / Cukai...',
+                options: originOptions,
                 required: true,
               })}
             </div>
@@ -1079,6 +1134,7 @@ function openReceiveUnitModal(engine, navigate) {
           rows: [
             { label: 'Tanggal Masuk', value: formatDateID(fd.get('receivedDate')) },
             { label: 'Unit iPhone', value: `${fd.get('modelName')} ${fd.get('storage')} (${fd.get('color')})` },
+            { label: 'Jenis / Asal Unit', value: String(fd.get('originType') || '-') },
             { label: 'IMEI 1 / 2', value: `${fd.get('imei1')}${fd.get('imei2') ? ` / ${fd.get('imei2')}` : ''}` },
             { label: 'Cabang & Status', value: `${stName} — ${statusLbl}` },
             { label: 'Harga Modal', value: formatIDR(price), num: true, highlight: true },
@@ -1092,6 +1148,7 @@ function openReceiveUnitModal(engine, navigate) {
                 modelName: fd.get('modelName'),
                 storage: fd.get('storage'),
                 color: fd.get('color'),
+                originType: fd.get('originType'),
                 status: fd.get('status'),
                 imei1: fd.get('imei1'),
                 imei2: fd.get('imei2'),

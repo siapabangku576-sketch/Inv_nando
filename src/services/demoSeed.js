@@ -571,5 +571,19 @@ export function createCleanSettingsState(baseDate = todayWIB()) {
   const demo = createDemoState(baseDate);
   const engine = new IStockEngine(demo);
   engine.clearDatabaseKeepSettings({ preserveOpeningFinance: false });
+  // Remove synthetic demo people, contacts & addresses so zero hardcoded names remain
+  engine.state.business.name = 'iStock Store';
+  engine.state.business.address = '';
+  engine.state.business.contact = '';
+  engine.state.savedContacts = [];
+  engine.state.resellerPjs = [];
+  engine.state.resellerTippers = [];
+  engine.state.resellerSuppliers = [];
+  const primaryOwner = engine.state.users.find((u) => u.role === 'owner');
+  if (primaryOwner) {
+    primaryOwner.displayName = 'Master';
+    engine.state.users = [primaryOwner];
+    engine.state.currentUserId = primaryOwner.id;
+  }
   return engine.state;
 }
