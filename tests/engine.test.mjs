@@ -820,4 +820,97 @@ describe('iStock Acceptance Criteria & Double-Entry Reconciliation', () => {
     engine.deleteAccount(tempAcc.id);
     assert.equal(engine.state.accounts.find((a) => a.id === tempAcc.id), undefined);
   });
+
+  it('14. Store balance loan accumulation, mandatory repayment check on capital injection & Rp0 balance sheet reconciliation', () => {
+    const engine = new IStockEngine(createCleanSettingsState());
+    const acc = engine.addAccount({
+      name: 'BCA Utama',
+      type: 'main_bank',
+      openingBalance: 20_000_000,
+      openingDate: '2026-12-01',
+    });
+
+    // 1. Two separate loans from store balance accumulate cleanly
+    engine.recordCapitalTransaction({
+      accountId: acc.id,
+      txType: 'DRAWING',
+      txDate: '2026-12-05',
+      amount: 3_000_000,
+      notes: 'Pinjam keperluan pribadi 1',
+      isLoan: true,
+      borrowerName: 'Nando',
+    });
+    engine.recordCapitalTransaction({
+      accountId: acc.id,
+      txType: 'DRAWING',
+      txDate: '2026-12-06',
+      amount: 2_000_000,
+      notes: 'Pinjam keperluan pribadi 2',
+      isLoan: true,
+      borrowerName: 'Nando',
+    });
+
+    let ls = engine.getLoanSummary();
+    assert.equal(ls.totalBorrowed, 5_000_000);
+    assert.equal(ls.totalRepaid, 0);
+    assert.equal(ls.remainingLoan, 5_000_000);
+    assert.equal(ls.loanCount, 2);
+    assert.equal(engine.getAccountBalance(acc.id), 15_000_000);
+    assert.equal(engine.getBalanceSheet('2026-12-31').selisihNeraca, 0);
+
+    // 2. Capital injection WITHOUT checking isLoanRepayment must be rejected while loan remains
+    assert.throws(
+      () =>
+        engine.recordCapitalTransaction({
+          accountId: acc.id,
+          txType: 'INJECTION',
+          txDate: '2026-12-07',
+          amount: 2_000_000,
+          notes: 'Setor modal lupa ceklis',
+          isLoanRepayment: false,
+        }),
+      /Wajib ceklis/i
+    );
+
+    // 3. Partial repayment reduces remainingLoan & keeps balance sheet Rp0
+    engine.recordCapitalTransaction({
+      accountId: acc.id,
+      txType: 'INJECTION',
+      txDate: '2026-12-08',
+      amount: 2_000_000,
+      notes: 'Cicil pinjaman tahap 1',
+      isLoanRepayment: true,
+    });
+
+    ls = engine.getLoanSummary();
+    assert.equal(ls.totalBorrowed, 5_000_000);
+    assert.equal(ls.totalRepaid, 2_000_000);
+    assert.equal(ls.remainingLoan, 3_000_000);
+    assert.equal(ls.progressPct, 40);
+    assert.equal(engine.getAccountBalance(acc.id), 17_000_000);
+    assert.equal(engine.getBalanceSheet('2026-12-31').selisihNeraca, 0);
+
+    // 4. Over-repayment (5jt when remaining is 3jt): pays off 3jt loan + 2jt extra capital
+    const payOffTx = engine.recordCapitalTransaction({
+      accountId: acc.id,
+      txType: 'INJECTION',
+      txDate: '2026-12-10',
+      amount: 5_000_000,
+      notes: 'Lunas pinjaman + tambah modal',
+      isLoanRepayment: true,
+    });
+
+    assert.equal(payOffTx.loanRepaymentAmount, 3_000_000);
+    ls = engine.getLoanSummary();
+    assert.equal(ls.totalBorrowed, 5_000_000);
+    assert.equal(ls.totalRepaid, 5_000_000);
+    assert.equal(ls.remainingLoan, 0);
+    assert.equal(ls.progressPct, 100);
+    assert.equal(engine.getAccountBalance(acc.id), 22_000_000);
+
+    const bs = engine.getBalanceSheet('2026-12-31');
+    assert.equal(bs.selisihNeraca, 0);
+    assert.equal(bs.ekuitas.modalDisetor, 22_000_000); // 20jt opening + 2jt extra capital
+    assert.equal(bs.ekuitas.prive, 0); // 5jt borrowed - 5jt repaid = 0!
+  });
 });

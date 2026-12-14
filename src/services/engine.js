@@ -2932,9 +2932,56 @@ export class IStockEngine {
   }
 
   // --------------------------------------------------------------------------
-  // 7. CAPITAL INJECTION, DRAWING (PRIVE), & BALANCE ADJUSTMENTS
   // --------------------------------------------------------------------------
-  recordCapitalTransaction({ accountId, txType, txDate, amount, notes = '' }) {
+  // 7. CAPITAL INJECTION, DRAWING (PRIVE), STORE LOANS & BALANCE ADJUSTMENTS
+  // --------------------------------------------------------------------------
+  getLoanSummary(asOfDate = null) {
+    const txs = (this.state.capitalTransactions || []).filter(
+      (c) => !asOfDate || (c.txDate && c.txDate <= asOfDate)
+    );
+    let totalBorrowed = 0;
+    let totalRepaidRaw = 0;
+    let loanCount = 0;
+    let repaymentCount = 0;
+
+    for (const c of txs) {
+      if (c.txType === 'DRAWING' && c.isLoan) {
+        totalBorrowed += c.amount || 0;
+        loanCount += 1;
+      } else if (c.txType === 'INJECTION' && c.isLoanRepayment) {
+        const applied =
+          typeof c.loanRepaymentAmount === 'number' && c.loanRepaymentAmount >= 0
+            ? c.loanRepaymentAmount
+            : c.amount || 0;
+        totalRepaidRaw += applied;
+        repaymentCount += 1;
+      }
+    }
+
+    const totalRepaid = Math.min(totalBorrowed, totalRepaidRaw);
+    const remainingLoan = Math.max(0, totalBorrowed - totalRepaidRaw);
+    const progressPct = totalBorrowed > 0 ? Math.min(100, Math.round((totalRepaid / totalBorrowed) * 100)) : 0;
+
+    return {
+      totalBorrowed,
+      totalRepaid,
+      remainingLoan,
+      loanCount,
+      repaymentCount,
+      progressPct,
+    };
+  }
+
+  recordCapitalTransaction({
+    accountId,
+    txType,
+    txDate,
+    amount,
+    notes = '',
+    isLoan = false,
+    borrowerName = '',
+    isLoanRepayment = false,
+  }) {
     this._assertPermission('manageSettings', 'Hanya Owner yang dapat mencatat transaksi modal/penyesuaian');
     this._assertDate(txDate, 'Tanggal transaksi');
     this._assertIntegerAmount(amount, 'Nominal');
@@ -2943,8 +2990,19 @@ export class IStockEngine {
     if (!account) throw new Error('Akun kas/rekening tidak valid');
 
     const cleanNotes = String(notes || '').trim();
+    const cleanBorrower = String(borrowerName || '').trim();
     if (txType === 'ADJUSTMENT_IN' || txType === 'ADJUSTMENT_OUT') {
       if (!cleanNotes) throw new Error('Alasan penyesuaian saldo wajib diisi');
+    }
+
+    const loanSummaryBefore = this.getLoanSummary();
+    const effectiveIsLoan = txType === 'DRAWING' && Boolean(isLoan);
+    let effectiveIsLoanRepayment = txType === 'INJECTION' && Boolean(isLoanRepayment);
+
+    if (txType === 'INJECTION' && loanSummaryBefore.remainingLoan > 0 && !effectiveIsLoanRepayment) {
+      throw new Error(
+        `Masih ada sisa pinjaman ke saldo toko sebesar Rp${loanSummaryBefore.remainingLoan.toLocaleString('id-ID')}. Wajib ceklis "Balikin Pinjaman" saat menyetor modal.`
+      );
     }
 
     const isOut = txType === 'DRAWING' || txType === 'ADJUSTMENT_OUT';
@@ -2955,6 +3013,18 @@ export class IStockEngine {
       }
     }
 
+    let loanRepaymentAmount = 0;
+    let extraCapitalAmount = 0;
+    if (txType === 'INJECTION') {
+      if (effectiveIsLoanRepayment && loanSummaryBefore.remainingLoan > 0) {
+        loanRepaymentAmount = Math.min(amount, loanSummaryBefore.remainingLoan);
+        extraCapitalAmount = amount - loanRepaymentAmount;
+      } else {
+        effectiveIsLoanRepayment = false;
+        extraCapitalAmount = amount;
+      }
+    }
+
     const tx = {
       id: generateId('cap'),
       accountId: account.id,
@@ -2962,6 +3032,10 @@ export class IStockEngine {
       txDate,
       amount,
       direction: isOut ? 'OUT' : 'IN',
+      isLoan: effectiveIsLoan,
+      borrowerName: effectiveIsLoan || effectiveIsLoanRepayment ? cleanBorrower : '',
+      isLoanRepayment: effectiveIsLoanRepayment,
+      loanRepaymentAmount,
       notes: cleanNotes,
       createdBy: this.getCurrentUser()?.id || null,
       createdAt: new Date().toISOString(),
@@ -2971,13 +3045,27 @@ export class IStockEngine {
     let lines;
     let desc;
     if (txType === 'INJECTION') {
-      desc = `Setoran modal ke ${account.name}${cleanNotes ? ': ' + cleanNotes : ''}`;
-      lines = [
-        { coaCode: cashCoa, debit: amount, credit: 0, storeId: account.storeId },
-        { coaCode: COA_CODES.CAPITAL, debit: 0, credit: amount, storeId: account.storeId },
-      ];
+      if (effectiveIsLoanRepayment && loanRepaymentAmount > 0) {
+        desc =
+          extraCapitalAmount > 0
+            ? `Pengembalian pinjaman (Rp${loanRepaymentAmount.toLocaleString('id-ID')}) + setoran modal ke ${account.name}${cleanNotes ? ': ' + cleanNotes : ''}`
+            : `Pengembalian pinjaman ke saldo ${account.name}${cleanBorrower ? ' (' + cleanBorrower + ')' : ''}${cleanNotes ? ': ' + cleanNotes : ''}`;
+        lines = [{ coaCode: cashCoa, debit: amount, credit: 0, storeId: account.storeId }];
+        lines.push({ coaCode: COA_CODES.DRAWING, debit: 0, credit: loanRepaymentAmount, storeId: account.storeId });
+        if (extraCapitalAmount > 0) {
+          lines.push({ coaCode: COA_CODES.CAPITAL, debit: 0, credit: extraCapitalAmount, storeId: account.storeId });
+        }
+      } else {
+        desc = `Setoran modal ke ${account.name}${cleanNotes ? ': ' + cleanNotes : ''}`;
+        lines = [
+          { coaCode: cashCoa, debit: amount, credit: 0, storeId: account.storeId },
+          { coaCode: COA_CODES.CAPITAL, debit: 0, credit: amount, storeId: account.storeId },
+        ];
+      }
     } else if (txType === 'DRAWING') {
-      desc = `Penarikan modal (Prive) dari ${account.name}${cleanNotes ? ': ' + cleanNotes : ''}`;
+      desc = effectiveIsLoan
+        ? `Pinjaman dari saldo ${account.name}${cleanBorrower ? ' (' + cleanBorrower + ')' : ''}${cleanNotes ? ': ' + cleanNotes : ''}`
+        : `Penarikan modal (Prive) dari ${account.name}${cleanNotes ? ': ' + cleanNotes : ''}`;
       lines = [
         { coaCode: COA_CODES.DRAWING, debit: amount, credit: 0, storeId: account.storeId },
         { coaCode: cashCoa, debit: 0, credit: amount, storeId: account.storeId },
@@ -3020,6 +3108,24 @@ export class IStockEngine {
     const nextDate = patch.txDate !== undefined ? patch.txDate : tx.txDate;
     const nextAmt = patch.amount !== undefined ? patch.amount : tx.amount;
     const nextNotes = patch.notes !== undefined ? String(patch.notes || '').trim() : tx.notes;
+    const nextIsLoan =
+      nextType === 'DRAWING'
+        ? patch.isLoan !== undefined
+          ? Boolean(patch.isLoan)
+          : Boolean(tx.isLoan)
+        : false;
+    const nextIsLoanRepayment =
+      nextType === 'INJECTION'
+        ? patch.isLoanRepayment !== undefined
+          ? Boolean(patch.isLoanRepayment)
+          : Boolean(tx.isLoanRepayment)
+        : false;
+    const nextBorrower =
+      nextIsLoan || nextIsLoanRepayment
+        ? patch.borrowerName !== undefined
+          ? String(patch.borrowerName || '').trim()
+          : tx.borrowerName || ''
+        : '';
 
     this._assertDate(nextDate, 'Tanggal transaksi');
     this._assertIntegerAmount(nextAmt, 'Nominal');
@@ -3040,11 +3146,34 @@ export class IStockEngine {
       }
     }
 
+    // Calculate remaining loan excluding this transaction
+    let otherBorrowed = 0;
+    let otherRepaid = 0;
+    for (const c of this.state.capitalTransactions) {
+      if (c.id === tx.id) continue;
+      if (c.txType === 'DRAWING' && c.isLoan) otherBorrowed += c.amount || 0;
+      else if (c.txType === 'INJECTION' && c.isLoanRepayment) {
+        otherRepaid += typeof c.loanRepaymentAmount === 'number' ? c.loanRepaymentAmount : c.amount || 0;
+      }
+    }
+    const otherRemainingLoan = Math.max(0, otherBorrowed - otherRepaid);
+
+    let nextLoanRepaymentAmount = 0;
+    let nextExtraCapital = nextAmt;
+    if (nextType === 'INJECTION' && nextIsLoanRepayment && otherRemainingLoan > 0) {
+      nextLoanRepaymentAmount = Math.min(nextAmt, otherRemainingLoan);
+      nextExtraCapital = nextAmt - nextLoanRepaymentAmount;
+    }
+
     tx.accountId = account.id;
     tx.txType = nextType;
     tx.txDate = nextDate;
     tx.amount = nextAmt;
     tx.direction = isOut ? 'OUT' : 'IN';
+    tx.isLoan = nextIsLoan;
+    tx.borrowerName = nextBorrower;
+    tx.isLoanRepayment = nextType === 'INJECTION' && nextIsLoanRepayment && nextLoanRepaymentAmount > 0;
+    tx.loanRepaymentAmount = nextLoanRepaymentAmount;
     tx.notes = nextNotes;
 
     const cashCoa = this._ensureCashCoa(account);
@@ -3052,20 +3181,34 @@ export class IStockEngine {
     let lines;
     let desc;
     if (nextType === 'OPENING' || nextType === 'INJECTION' || nextType === 'ADJUSTMENT_IN') {
-      desc =
-        nextType === 'OPENING'
-          ? `Saldo awal akun ${account.name}`
-          : nextType === 'INJECTION'
-            ? `Setoran modal ke ${account.name}${nextNotes ? ': ' + nextNotes : ''}`
-            : `Penyesuaian saldo (+) ${account.name}: ${nextNotes}`;
-      lines = [
-        { coaCode: cashCoa, debit: nextAmt, credit: 0, storeId: account.storeId },
-        { coaCode: COA_CODES.CAPITAL, debit: 0, credit: nextAmt, storeId: account.storeId },
-      ];
+      if (nextType === 'INJECTION' && tx.isLoanRepayment && nextLoanRepaymentAmount > 0) {
+        desc =
+          nextExtraCapital > 0
+            ? `Pengembalian pinjaman (Rp${nextLoanRepaymentAmount.toLocaleString('id-ID')}) + setoran modal ke ${account.name}${nextNotes ? ': ' + nextNotes : ''}`
+            : `Pengembalian pinjaman ke saldo ${account.name}${nextBorrower ? ' (' + nextBorrower + ')' : ''}${nextNotes ? ': ' + nextNotes : ''}`;
+        lines = [{ coaCode: cashCoa, debit: nextAmt, credit: 0, storeId: account.storeId }];
+        lines.push({ coaCode: COA_CODES.DRAWING, debit: 0, credit: nextLoanRepaymentAmount, storeId: account.storeId });
+        if (nextExtraCapital > 0) {
+          lines.push({ coaCode: COA_CODES.CAPITAL, debit: 0, credit: nextExtraCapital, storeId: account.storeId });
+        }
+      } else {
+        desc =
+          nextType === 'OPENING'
+            ? `Saldo awal akun ${account.name}`
+            : nextType === 'INJECTION'
+              ? `Setoran modal ke ${account.name}${nextNotes ? ': ' + nextNotes : ''}`
+              : `Penyesuaian saldo (+) ${account.name}: ${nextNotes}`;
+        lines = [
+          { coaCode: cashCoa, debit: nextAmt, credit: 0, storeId: account.storeId },
+          { coaCode: COA_CODES.CAPITAL, debit: 0, credit: nextAmt, storeId: account.storeId },
+        ];
+      }
     } else {
       desc =
         nextType === 'DRAWING'
-          ? `Penarikan modal (Prive) dari ${account.name}${nextNotes ? ': ' + nextNotes : ''}`
+          ? nextIsLoan
+            ? `Pinjaman dari saldo ${account.name}${nextBorrower ? ' (' + nextBorrower + ')' : ''}${nextNotes ? ': ' + nextNotes : ''}`
+            : `Penarikan modal (Prive) dari ${account.name}${nextNotes ? ': ' + nextNotes : ''}`
           : `Penyesuaian saldo (-) ${account.name}: ${nextNotes}`;
       lines = [
         { coaCode: COA_CODES.DRAWING, debit: nextAmt, credit: 0, storeId: account.storeId },
