@@ -7,6 +7,7 @@ import { appStore } from '../services/store.js';
 import { UNSOLD_UNIT_STATUSES } from '../services/engine.js';
 
 let authTab = 'login';
+let pendingNotice = null; // { type: 'REGISTER' | 'PASSWORD_CHANGE', email: string, message: string }
 
 export function playAuthLoadingTransition({ user, businessName }) {
   return new Promise((resolve) => {
@@ -78,7 +79,12 @@ export function playAuthLoadingTransition({ user, businessName }) {
 }
 
 export function renderLoginPage(root, engine) {
-  const stores = engine.state.stores.filter((s) => s.isActive);
+  const policy = appStore.approvalPolicy || { registrationEnabled: true, requirePasswordApproval: true };
+  const registrationEnabled = Boolean(policy.registrationEnabled);
+  const requirePasswordApproval = Boolean(policy.requirePasswordApproval);
+  if (!registrationEnabled && authTab === 'register') {
+    authTab = 'login';
+  }
 
   const cleanBizName = String(engine.state.business.name || 'iStock Indonesia').replace(/\s*\(Demo\)\s*/gi, '').trim() || engine.state.business.name;
   const activeStockCount = engine.state.inventoryUnits.filter((u) => UNSOLD_UNIT_STATUSES.includes(u.status)).length;
@@ -165,14 +171,31 @@ export function renderLoginPage(root, engine) {
       <section class="auth-panel-wrap" aria-label="Autentikasi pengguna">
         <div class="auth-card-col">
           <div class="auth-card">
-            <div class="auth-tabs" role="tablist">
-              <button type="button" role="tab" aria-selected="${authTab === 'login'}" class="auth-tab-btn ${authTab === 'login' ? 'active' : ''}" data-auth-tab="login">
-                ${icon('user', 15)} Masuk Akun
-              </button>
-              <button type="button" role="tab" aria-selected="${authTab === 'register'}" class="auth-tab-btn ${authTab === 'register' ? 'active' : ''}" data-auth-tab="register">
-                ${icon('userPlus', 15)} Daftar Akun Baru
-              </button>
-            </div>
+            ${
+              registrationEnabled
+                ? `<div class="auth-tabs" role="tablist">
+                    <button type="button" role="tab" aria-selected="${authTab === 'login'}" class="auth-tab-btn ${authTab === 'login' ? 'active' : ''}" data-auth-tab="login">
+                      ${icon('user', 15)} Masuk Akun
+                    </button>
+                    <button type="button" role="tab" aria-selected="${authTab === 'register'}" class="auth-tab-btn ${authTab === 'register' ? 'active' : ''}" data-auth-tab="register">
+                      ${icon('userPlus', 15)} Ajukan Akun Baru
+                    </button>
+                  </div>`
+                : ''
+            }
+
+            ${
+              pendingNotice
+                ? `<div style="margin-bottom:14px;padding:12px 14px;border-radius:10px;border:1px solid #BBF7D0;background:#F0FDF4;color:#166534;font-size:12.5px;line-height:1.5;">
+                    <div style="font-weight:700;margin-bottom:2px;display:flex;align-items:center;justify-content:space-between;gap:8px;">
+                      <span>${pendingNotice.type === 'REGISTER' ? 'Pengajuan Akun Terkirim' : 'Pengajuan Ganti Password Terkirim'}</span>
+                      <button type="button" id="btn-dismiss-pending-notice" style="border:none;background:transparent;color:#166534;cursor:pointer;font-weight:700;font-size:14px;line-height:1;">&times;</button>
+                    </div>
+                    <div>${escapeHTML(pendingNotice.message)}</div>
+                    <div style="margin-top:4px;font-size:11.5px;opacity:0.9;">Email: <strong class="mono">${escapeHTML(pendingNotice.email)}</strong></div>
+                  </div>`
+                : ''
+            }
 
             ${
               authTab === 'login'
@@ -201,16 +224,27 @@ export function renderLoginPage(root, engine) {
                     </div>
                     <div style="display:flex;justify-content:flex-end;margin:-6px 0 4px;">
                       <button type="button" id="btn-forgot-password" style="border:none;background:transparent;color:var(--primary);font:inherit;font-size:12px;font-weight:600;cursor:pointer;padding:2px 0;">
-                        Lupa password? Atur ulang
+                        ${requirePasswordApproval ? 'Lupa password? Ajukan Ganti Password' : 'Lupa password? Atur ulang'}
                       </button>
                     </div>
                     <button type="submit" class="btn btn-primary auth-submit" id="login-submit-btn">
                       ${icon('logIn', 16)} <span>Masuk ke Dashboard</span>
                     </button>
-                  </form>`
+                  </form>
+                  ${
+                    !registrationEnabled
+                      ? `<div style="margin-top:14px;padding:10px 12px;border-radius:9px;background:var(--surface-subtle);border:1px solid var(--border);font-size:12px;color:var(--muted);text-align:center;">
+                          Pendaftaran akun mandiri saat ini <strong>dinonaktifkan oleh Master</strong>. Hubungi Master untuk pembuatan akun.
+                        </div>`
+                      : ''
+                  }`
                 : `<div class="auth-card-head">
-                    <h2>Daftar Akun Baru</h2>
-                    <p>Buat akun baru dan tentukan hak akses cabang Anda.</p>
+                    <h2>Ajukan Pendaftaran Akun</h2>
+                    <p>Pengajuan akun akan ditinjau Master. Hak akses &amp; cabang ditentukan oleh Master saat persetujuan.</p>
+                  </div>
+
+                  <div style="margin-bottom:14px;padding:10px 12px;border-radius:9px;background:#EFF6FF;border:1px solid #BFDBFE;color:#1E40AF;font-size:12px;line-height:1.45;">
+                    <strong>Persetujuan Master Aktif:</strong> Akun baru belum bisa login sebelum disetujui oleh Master di menu Pengaturan.
                   </div>
 
                   <form id="register-form" class="auth-form">
@@ -218,7 +252,7 @@ export function renderLoginPage(root, engine) {
                       <label for="reg-name">Nama Lengkap <span class="req">*</span></label>
                       <div class="auth-input-wrap">
                         <span class="auth-input-icon">${icon('user', 16)}</span>
-                        <input class="input auth-input" id="reg-name" name="displayName" placeholder="Nama lengkap pengguna" required />
+                        <input class="input auth-input" id="reg-name" name="displayName" placeholder="Nama lengkap pemohon" required />
                       </div>
                     </div>
                     <div class="form-field">
@@ -229,40 +263,21 @@ export function renderLoginPage(root, engine) {
                       </div>
                     </div>
                     <div class="form-field">
-                      <label for="reg-password">Password (min. 6 karakter) <span class="req">*</span></label>
+                      <label for="reg-password">Password yang Diinginkan (min. 6 karakter) <span class="req">*</span></label>
                       <div class="auth-input-wrap">
                         <span class="auth-input-icon">${icon('lock', 16)}</span>
-                        <input class="input auth-input has-toggle" type="password" name="password" id="reg-password" minlength="6" placeholder="Minimal 6 karakter" required />
+                        <input class="input auth-input has-toggle" type="password" name="password" id="reg-password" minlength="6" placeholder="Minimal 6 karakter" required autocomplete="new-password" />
                         <button type="button" class="auth-pass-toggle" id="toggle-reg-pass" aria-label="Tampilkan atau sembunyikan password">
                           ${icon('eye', 16)}
                         </button>
                       </div>
                     </div>
                     <div class="form-field">
-                      <label for="reg-role">Hak Akses <span class="req">*</span></label>
-                      <select class="input" name="role" id="reg-role">
-                        <option value="staff">Karyawan (Fokus Penjualan &amp; Stok Cabang)</option>
-                        <option value="owner">Master / Owner (Akses Penuh Keuangan &amp; Pengaturan)</option>
-                      </select>
+                      <label for="reg-reason">Posisi / Catatan untuk Master (opsional)</label>
+                      <input class="input" id="reg-reason" name="reason" maxlength="200" placeholder="Contoh: Admin Cabang Kemang / Kasir Penjualan" />
                     </div>
-                    ${
-                      stores.length > 0
-                        ? `<div class="form-field" id="reg-stores-wrap">
-                            <label>Cabang yang Diakses (Khusus Karyawan)</label>
-                            <div class="auth-stores-tray">
-                              ${stores
-                                .map(
-                                  (s) => `<label class="auth-store-check">
-                                    <input type="checkbox" name="storeIds" value="${s.id}" checked /> ${escapeHTML(s.name)}
-                                  </label>`
-                                )
-                                .join('')}
-                            </div>
-                          </div>`
-                        : ''
-                    }
                     <button type="submit" class="btn btn-primary auth-submit" id="reg-submit-btn">
-                      ${icon('checkCircle', 16)} <span>Daftar &amp; Masuk</span>
+                      ${icon('checkCircle', 16)} <span>Kirim Pengajuan ke Master</span>
                     </button>
                   </form>`
             }
@@ -279,12 +294,25 @@ export function renderLoginPage(root, engine) {
     </div>
   `;
 
+  root.querySelector('#btn-dismiss-pending-notice')?.addEventListener('click', () => {
+    pendingNotice = null;
+    renderLoginPage(root, engine);
+  });
+
   root.querySelector('#btn-forgot-password')?.addEventListener('click', () => {
     const prefillEmail = root.querySelector('#login-email')?.value || '';
+    const needApproval = Boolean(appStore.approvalPolicy?.requirePasswordApproval);
     openModal({
-      title: 'Atur Ulang Password Akun',
+      title: needApproval ? 'Ajukan Ganti Password (Persetujuan Master)' : 'Atur Ulang Password Akun',
       size: 'sm',
       bodyHTML: `
+        ${
+          needApproval
+            ? `<div style="margin-bottom:12px;padding:10px 12px;border-radius:9px;background:#EFF6FF;border:1px solid #BFDBFE;color:#1E40AF;font-size:12px;line-height:1.45;">
+                <strong>Persetujuan Master Aktif:</strong> Pengajuan ganti password akan masuk ke antrean Master. Password baru aktif setelah disetujui oleh Master.
+              </div>`
+            : ''
+        }
         <form id="forgot-pass-form" class="form-grid">
           <div class="form-field full">
             <label>Email Akun Terdaftar <span class="req">*</span></label>
@@ -298,11 +326,21 @@ export function renderLoginPage(root, engine) {
             <label>Konfirmasi Password Baru <span class="req">*</span></label>
             <input class="input" type="password" name="confirmPassword" minlength="6" placeholder="Ulangi password baru" required autocomplete="new-password" />
           </div>
+          ${
+            needApproval
+              ? `<div class="form-field full">
+                  <label>Alasan / Catatan untuk Master (opsional)</label>
+                  <input class="input" name="reason" maxlength="200" placeholder="Contoh: Lupa password akun cabang" />
+                </div>`
+              : ''
+          }
         </form>
       `,
       footerHTML: `
         <button type="button" class="btn btn-secondary" data-modal-close>Batal</button>
-        <button type="submit" form="forgot-pass-form" class="btn btn-primary" id="forgot-pass-submit">Simpan Password Baru</button>
+        <button type="submit" form="forgot-pass-form" class="btn btn-primary" id="forgot-pass-submit">
+          ${needApproval ? 'Kirim Pengajuan ke Master' : 'Simpan Password Baru'}
+        </button>
       `,
       onMount: (panel) => {
         panel.querySelector('#forgot-pass-form')?.addEventListener('submit', async (ev) => {
@@ -311,6 +349,7 @@ export function renderLoginPage(root, engine) {
           const email = String(fd.get('email') || '').trim().toLowerCase();
           const newPassword = String(fd.get('newPassword') || '').trim();
           const confirmPassword = String(fd.get('confirmPassword') || '').trim();
+          const reason = String(fd.get('reason') || '').trim();
           if (newPassword !== confirmPassword) {
             showToast('Konfirmasi password baru tidak cocok', 'error');
             return;
@@ -318,13 +357,20 @@ export function renderLoginPage(root, engine) {
           const btn = panel.querySelector('#forgot-pass-submit');
           if (btn) btn.disabled = true;
           try {
-            await appStore.resetPasswordByEmail(email, newPassword);
+            const res = await appStore.resetPasswordByEmail(email, newPassword, { reason, source: 'login' });
             closeModal();
-            const emailInput = root.querySelector('#login-email');
-            const passInput = root.querySelector('#login-password');
-            if (emailInput) emailInput.value = email;
-            if (passInput) passInput.value = newPassword;
-            showToast('Password berhasil diubah! Klik "Masuk ke Dashboard" sekarang.');
+            if (res.pending) {
+              pendingNotice = { type: 'PASSWORD_CHANGE', email, message: res.message };
+              authTab = 'login';
+              renderLoginPage(root, engine);
+              showToast(res.message);
+            } else {
+              const emailInput = root.querySelector('#login-email');
+              const passInput = root.querySelector('#login-password');
+              if (emailInput) emailInput.value = email;
+              if (passInput) passInput.value = newPassword;
+              showToast('Password berhasil diubah! Klik "Masuk ke Dashboard" sekarang.');
+            }
           } catch (err) {
             showToast(err.message, 'error');
             if (btn) btn.disabled = false;
@@ -413,21 +459,24 @@ export function renderLoginPage(root, engine) {
     const origHTML = btn?.innerHTML || '';
     if (btn) {
       btn.disabled = true;
-      btn.innerHTML = `<span class="btn-spinner"></span><span>Membuat Akun...</span>`;
+      btn.innerHTML = `<span class="btn-spinner"></span><span>Mengirim Pengajuan...</span>`;
     }
     try {
-      const user = await appStore.register(
-        {
-          displayName: fd.get('displayName'),
-          email: fd.get('email'),
-          password: fd.get('password'),
-          role: fd.get('role'),
-          storeIds: fd.getAll('storeIds'),
-        },
-        { deferEmit: true }
-      );
-      await playAuthLoadingTransition({ user, businessName: engine.state.business.name });
-      appStore.commitAuthView();
+      const email = String(fd.get('email') || '').trim().toLowerCase();
+      const res = await appStore.submitRegistrationRequest({
+        displayName: fd.get('displayName'),
+        email,
+        password: fd.get('password'),
+        reason: fd.get('reason'),
+      });
+      pendingNotice = {
+        type: 'REGISTER',
+        email,
+        message: res?.message || 'Pengajuan akun berhasil dikirim. Menunggu persetujuan Master.',
+      };
+      authTab = 'login';
+      renderLoginPage(root, engine);
+      showToast(pendingNotice.message);
     } catch (err) {
       showToast(err.message, 'error');
       if (btn) {

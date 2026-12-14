@@ -23,6 +23,20 @@ class AppStore {
     this.cloudSyncStatus = 'idle'; // 'idle' | 'syncing' | 'synced' | 'schema_missing' | 'error'
     this.lastCloudSyncAt = null;
     this._syncTimer = null;
+    this.approvalPolicy = {
+      registrationEnabled: true,
+      requirePasswordApproval: true,
+      loaded: false,
+      updatedAt: null,
+      updatedBy: '',
+    };
+    this.masterApprovals = {
+      pendingCount: 0,
+      requests: [],
+      loaded: false,
+      loading: false,
+      error: '',
+    };
     this.init();
   }
 
@@ -203,6 +217,11 @@ class AppStore {
           this._saveAuthSession(this.authSession);
           await this.pullFromCloud({ silent: true });
           const finalUser = this.engine.getCurrentUser();
+          if (this.engine.isMaster(finalUser)) {
+            this.refreshMasterApprovals({ silent: true });
+          } else {
+            this.refreshPublicApprovalPolicy({ silent: true });
+          }
           if (!deferEmit) this._emit();
           return finalUser;
         } catch (sbErr) {
@@ -301,14 +320,170 @@ class AppStore {
     }
   }
 
-  async updateOwnAccount({ displayName, email, newPassword = '' }) {
+  async refreshPublicApprovalPolicy({ silent = false } = {}) {
+    try {
+      const res = await supabaseAdapter.getPublicApprovalPolicy();
+      const changed =
+        !this.approvalPolicy.loaded ||
+        this.approvalPolicy.registrationEnabled !== Boolean(res.registrationEnabled) ||
+        this.approvalPolicy.requirePasswordApproval !== Boolean(res.requirePasswordApproval);
+      this.approvalPolicy = {
+        ...this.approvalPolicy,
+        registrationEnabled: Boolean(res.registrationEnabled),
+        requirePasswordApproval: Boolean(res.requirePasswordApproval),
+        loaded: true,
+      };
+      if (changed && !silent) this._emit();
+      return this.approvalPolicy;
+    } catch {
+      return this.approvalPolicy;
+    }
+  }
+
+  async refreshMasterApprovals({ silent = false } = {}) {
+    const cur = this.engine?.getCurrentUser?.();
+    if (!cur || !this.engine.isMaster(cur)) return this.masterApprovals;
+    this.masterApprovals.loading = true;
+    this.masterApprovals.error = '';
+    try {
+      const res = await supabaseAdapter.fetchMasterApprovals();
+      if (res?.policy) {
+        this.approvalPolicy = {
+          registrationEnabled: Boolean(res.policy.registrationEnabled),
+          requirePasswordApproval: Boolean(res.policy.requirePasswordApproval),
+          loaded: true,
+          updatedAt: res.policy.updatedAt || null,
+          updatedBy: res.policy.updatedBy || '',
+        };
+      }
+      this.masterApprovals = {
+        pendingCount: Number(res?.pendingCount || 0),
+        requests: Array.isArray(res?.requests) ? res.requests : [],
+        loaded: true,
+        loading: false,
+        error: '',
+      };
+      if (!silent) this._emit();
+      return this.masterApprovals;
+    } catch (err) {
+      this.masterApprovals.loading = false;
+      this.masterApprovals.error = err.message || 'Gagal memuat antrean persetujuan.';
+      if (!silent) this._emit();
+      return this.masterApprovals;
+    }
+  }
+
+  async updateApprovalPolicy(patch) {
+    const next = {
+      registrationEnabled:
+        typeof patch.registrationEnabled === 'boolean'
+          ? patch.registrationEnabled
+          : this.approvalPolicy.registrationEnabled,
+      requirePasswordApproval:
+        typeof patch.requirePasswordApproval === 'boolean'
+          ? patch.requirePasswordApproval
+          : this.approvalPolicy.requirePasswordApproval,
+    };
+    const res = await supabaseAdapter.updateMasterApprovalPolicy(next);
+    if (res?.policy) {
+      this.approvalPolicy = {
+        registrationEnabled: Boolean(res.policy.registrationEnabled),
+        requirePasswordApproval: Boolean(res.policy.requirePasswordApproval),
+        loaded: true,
+        updatedAt: res.policy.updatedAt || new Date().toISOString(),
+        updatedBy: res.policy.updatedBy || '',
+      };
+    }
+    this._emit();
+    return this.approvalPolicy;
+  }
+
+  async submitRegistrationRequest({ displayName, email, password, reason = '' }) {
+    return supabaseAdapter.requestRegistration({
+      displayName: String(displayName || '').trim(),
+      email: String(email || '').trim().toLowerCase(),
+      password: String(password || ''),
+      reason: String(reason || '').trim(),
+    });
+  }
+
+  async reviewAccountRequest({ id, action, displayName, role, storeIds, reviewNote = '' }) {
+    const res = await supabaseAdapter.reviewMasterApproval({
+      id,
+      action,
+      displayName,
+      role,
+      storeIds,
+      reviewNote,
+    });
+    if (action === 'APPROVE' && res?.createdUser) {
+      this.engine.syncExternalAuthUser({
+        id: res.createdUser.id,
+        email: res.createdUser.email,
+        displayName: res.createdUser.displayName,
+        role: res.createdUser.role,
+        storeIds: res.createdUser.storeIds || [],
+      });
+      this._scheduleCloudPush(this.engine.state);
+    }
+    await this.refreshMasterApprovals({ silent: true });
+    this._emit();
+    return res;
+  }
+
+  async updateOwnAccount({ displayName, email, newPassword = '', reason = '' }) {
     const current = this.engine.getCurrentUser();
     if (!current) throw new Error('Sesi akun tidak ditemukan');
+    const isMaster = this.engine.isMaster(current);
     const prevEmail = current.email || '';
+    const cleanNewPass = String(newPassword || '').trim();
+
+    // Non-Master (Karyawan) changing password while Master Password Approval is ON -> submit approval request
+    if (!isMaster && cleanNewPass) {
+      if (!this.approvalPolicy.loaded) {
+        await this.refreshPublicApprovalPolicy({ silent: true });
+      }
+      if (this.approvalPolicy.requirePasswordApproval) {
+        // Save profile name/email changes immediately (without changing password)
+        const updated = this.engine.updateOwnProfile({
+          displayName,
+          email,
+          password: '',
+        });
+        if (this.authSession) {
+          this.authSession = { ...this.authSession, email: updated.email };
+          this._saveAuthSession(this.authSession);
+        }
+        await supabaseAdapter.updateUserAccount({
+          userId: updated.id,
+          currentEmail: prevEmail,
+          email: updated.email,
+          displayName: updated.displayName,
+          password: '',
+          role: updated.role,
+          storeIds: updated.storeIds || [],
+          isSelf: true,
+        });
+        const pwRes = await supabaseAdapter.requestPasswordChange({
+          email: updated.email,
+          displayName: updated.displayName,
+          newPassword: cleanNewPass,
+          reason: reason || 'Pengajuan ganti password dari profil karyawan',
+          source: 'profile',
+        });
+        this._scheduleCloudPush(this.engine.state);
+        return {
+          user: updated,
+          passwordPending: Boolean(pwRes?.pending),
+          message: pwRes?.message || 'Pengajuan ganti password dikirim ke Master untuk disetujui.',
+        };
+      }
+    }
+
     const updated = this.engine.updateOwnProfile({
       displayName,
       email,
-      password: newPassword,
+      password: cleanNewPass,
     });
     if (this.authSession) {
       this.authSession = { ...this.authSession, email: updated.email };
@@ -319,16 +494,16 @@ class AppStore {
       currentEmail: prevEmail,
       email: updated.email,
       displayName: updated.displayName,
-      password: newPassword,
+      password: cleanNewPass,
       role: updated.role,
       storeIds: updated.storeIds || [],
       isSelf: true,
     });
     this._scheduleCloudPush(this.engine.state);
-    return updated;
+    return { user: updated, passwordPending: false };
   }
 
-  async resetPasswordByEmail(email, newPassword) {
+  async resetPasswordByEmail(email, newPassword, { reason = '', source = 'login' } = {}) {
     const cleanEmail = String(email || '').trim().toLowerCase();
     const cleanPass = String(newPassword || '').trim();
     if (!cleanEmail || !cleanEmail.includes('@')) {
@@ -338,25 +513,30 @@ class AppStore {
       throw new Error('Password baru minimal harus 6 karakter.');
     }
 
-    let syncedRemote = false;
-    if (supabaseAdapter.isSupabaseMode()) {
-      const res = await supabaseAdapter.updateUserAccount({
-        currentEmail: cleanEmail,
-        email: cleanEmail,
-        password: cleanPass,
-        isSelf: false,
-      });
-      syncedRemote = Boolean(res?.synced);
+    const res = await supabaseAdapter.requestPasswordChange({
+      email: cleanEmail,
+      newPassword: cleanPass,
+      reason: String(reason || '').trim(),
+      source,
+    });
+
+    if (!res?.pending) {
+      const existing = this.engine.state.users.find((u) => (u.email || '').toLowerCase() === cleanEmail);
+      if (existing) {
+        this.engine.updateUserPasswordDirect(existing.id, cleanPass);
+      }
     }
 
-    const existing = this.engine.state.users.find((u) => (u.email || '').toLowerCase() === cleanEmail);
-    if (existing) {
-      this.engine.updateUserPasswordDirect(existing.id, cleanPass);
-    } else if (!syncedRemote) {
-      throw new Error('Email akun tidak ditemukan di sistem. Silakan buat akun baru terlebih dahulu.');
-    }
-
-    return { ok: true, email: cleanEmail };
+    return {
+      ok: true,
+      pending: Boolean(res?.pending),
+      email: cleanEmail,
+      message:
+        res?.message ||
+        (res?.pending
+          ? 'Pengajuan ganti password dikirim. Menunggu persetujuan Master.'
+          : 'Password berhasil diperbarui.'),
+    };
   }
 
   async createAccountWithCloudSync({ displayName, email, password, role = 'staff', storeIds = [] }) {

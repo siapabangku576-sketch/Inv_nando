@@ -3377,3 +3377,95 @@ tr.rsl-row-black .act-btn:hover {
     display: none;
   }
 }
+
+/* =========================================================================
+   MASTER APPROVAL TOGGLE SWITCH & QUEUE CONTROLS
+   ========================================================================= */
+.approval-policy-list {
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+}
+
+.approval-policy-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 16px;
+  padding: 14px 16px;
+  border-radius: 12px;
+  border: 1px solid var(--border);
+  background: var(--surface-subtle);
+}
+
+.approval-policy-title {
+  font-size: 13.5px;
+  font-weight: 700;
+  color: var(--ink);
+  margin-bottom: 3px;
+}
+
+.approval-policy-desc {
+  font-size: 12px;
+  color: var(--muted);
+  line-height: 1.45;
+  max-width: 680px;
+}
+
+.approval-switch-btn {
+  display: inline-flex;
+  align-items: center;
+  gap: 9px;
+  padding: 6px 12px 6px 8px;
+  border-radius: 999px;
+  border: 1px solid var(--border);
+  background: #fff;
+  cursor: pointer;
+  flex-shrink: 0;
+  font-family: inherit;
+  font-size: 12px;
+  font-weight: 700;
+  color: var(--muted);
+  transition: all 0.16s ease;
+}
+
+.approval-switch-btn:disabled {
+  opacity: 0.6;
+  cursor: wait;
+}
+
+.approval-switch-btn .switch-track {
+  position: relative;
+  width: 36px;
+  height: 20px;
+  border-radius: 999px;
+  background: #CBD5E1;
+  transition: background 0.18s ease;
+  display: inline-block;
+}
+
+.approval-switch-btn .switch-thumb {
+  position: absolute;
+  top: 2px;
+  left: 2px;
+  width: 16px;
+  height: 16px;
+  border-radius: 50%;
+  background: #fff;
+  box-shadow: 0 1px 3px rgba(15, 23, 42, 0.25);
+  transition: transform 0.18s ease;
+}
+
+.approval-switch-btn.is-on {
+  border-color: #86EFAC;
+  background: #F0FDF4;
+  color: #15803D;
+}
+
+.approval-switch-btn.is-on .switch-track {
+  background: #16A34A;
+}
+
+.approval-switch-btn.is-on .switch-thumb {
+  transform: translateX(16px);
+}

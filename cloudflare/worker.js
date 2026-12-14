@@ -4,6 +4,8 @@
 // - SUPABASE_PUBLISHABLE_KEY
 // - SUPABASE_SECRET_KEY (keep as encrypted Secret!)
 
+import { handleApprovalApi, verifyMaster } from './approvalHandler.js';
+
 function jsonResponse(data, status = 200) {
   return new Response(JSON.stringify(data), {
     status,
@@ -41,6 +43,30 @@ async function handleApi(request, env, urlPath) {
     );
   }
 
+  // Handle Master Approval Policy & Account/Password Request routes
+  if (
+    urlPath.startsWith('/api/auth/') ||
+    urlPath === '/api/supabase/approvals' ||
+    urlPath === '/api/supabase/approval-policy' ||
+    urlPath === '/api/supabase/approvals/review'
+  ) {
+    try {
+      const body = request.method === 'POST' ? await request.json().catch(() => null) : null;
+      const result = await handleApprovalApi({
+        method: request.method,
+        urlPath,
+        authHeader: request.headers.get('Authorization') || '',
+        body,
+        sbUrl,
+        sbPub,
+        sbSecret,
+      });
+      if (result) return jsonResponse(result.data, result.status);
+    } catch (err) {
+      return jsonResponse({ error: err.message }, 500);
+    }
+  }
+
   if (request.method === 'GET' && urlPath === '/api/supabase/health') {
     try {
       const [authRes, specRes] = await Promise.all([
@@ -64,6 +90,8 @@ async function handleApi(request, env, urlPath) {
 
   if (request.method === 'POST' && urlPath === '/api/supabase/admin-register') {
     try {
+      const auth = await verifyMaster(request.headers.get('Authorization') || '', sbUrl, sbPub, sbSecret);
+      if (!auth.ok) return jsonResponse({ error: auth.error }, auth.status);
       const body = await request.json().catch(() => null);
       if (!body || typeof body !== 'object') {
         return jsonResponse({ error: 'Invalid JSON body' }, 400);
@@ -205,7 +233,7 @@ export default {
     const url = new URL(request.url);
     const urlPath = decodeURIComponent(url.pathname);
 
-    if (urlPath === '/api/config' || urlPath.startsWith('/api/supabase/')) {
+    if (urlPath === '/api/config' || urlPath.startsWith('/api/supabase/') || urlPath.startsWith('/api/auth/')) {
       return handleApi(request, env, urlPath);
     }
 

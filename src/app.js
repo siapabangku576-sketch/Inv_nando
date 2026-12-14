@@ -264,8 +264,9 @@ function renderApp() {
 
           <div class="nav-group">
             <div class="nav-group-label">Konfigurasi</div>
-            <button type="button" class="nav-item ${isNav('settings') ? 'active' : ''}" data-nav="settings" data-sub="business">
+            <button type="button" class="nav-item ${isNav('settings') ? 'active' : ''}" data-nav="settings" data-sub="${appStore.masterApprovals.pendingCount > 0 ? 'users' : 'business'}">
               ${icon('settings', 16)} <span>Pengaturan</span>
+              ${appStore.masterApprovals.pendingCount > 0 ? `<span class="nav-badge danger" title="Pengajuan akun / ganti password menunggu persetujuan Master">${appStore.masterApprovals.pendingCount}</span>` : ''}
             </button>
           </div>`
         : ''
@@ -437,10 +438,19 @@ function renderApp() {
   const openOwnProfileModal = () => {
     const cur = engine.getCurrentUser();
     if (!cur) return;
+    const curIsMaster = engine.isMaster(cur);
+    const staffNeedsPwApproval = !curIsMaster && Boolean(appStore.approvalPolicy?.requirePasswordApproval);
     openModal({
       title: 'Profil & Password Akun Saya',
       size: 'sm',
       bodyHTML: `
+        ${
+          staffNeedsPwApproval
+            ? `<div style="margin-bottom:12px;padding:10px 12px;border-radius:9px;background:#EFF6FF;border:1px solid #BFDBFE;color:#1E40AF;font-size:12px;line-height:1.45;">
+                <strong>Persetujuan Master Aktif:</strong> Jika Anda mengisi Password Baru, pengajuan akan dikirim ke Master terlebih dahulu sebelum password aktif.
+              </div>`
+            : ''
+        }
         <form id="own-profile-modal-form" class="form-grid">
           <div class="form-field full">
             <label>Nama Tampilan <span class="req">*</span></label>
@@ -448,17 +458,25 @@ function renderApp() {
           </div>
           <div class="form-field full">
             <label>Email Login <span class="req">*</span></label>
-            <input class="input" type="email" name="email" value="${escapeHTML(cur.email || '')}" placeholder="nama@toko.id" required />
+            <input class="input" type="email" name="email" value="${escapeHTML(cur.email || '')}" placeholder="nama@toko.id" required ${!curIsMaster ? 'readonly style="background:var(--surface-subtle);color:var(--muted);"' : ''} />
           </div>
           <div class="form-field full">
             <label>Password Baru (Opsional)</label>
             <input class="input" type="password" name="newPassword" minlength="6" placeholder="Kosongkan jika tidak ganti password" autocomplete="new-password" />
-            <span class="field-hint">Minimal 6 karakter. Langsung berlaku untuk login berikutnya.</span>
+            <span class="field-hint">${staffNeedsPwApproval ? 'Minimal 6 karakter. Memerlukan persetujuan Master.' : 'Minimal 6 karakter. Langsung berlaku untuk login berikutnya.'}</span>
           </div>
           <div class="form-field full">
             <label>Konfirmasi Password Baru</label>
             <input class="input" type="password" name="confirmPassword" minlength="6" placeholder="Ulangi password baru" autocomplete="new-password" />
           </div>
+          ${
+            staffNeedsPwApproval
+              ? `<div class="form-field full">
+                  <label>Alasan Ganti Password (opsional)</label>
+                  <input class="input" name="reason" maxlength="200" placeholder="Contoh: Pergantian berkala / keamanan akun" />
+                </div>`
+              : ''
+          }
         </form>
       `,
       footerHTML: `
@@ -473,6 +491,7 @@ function renderApp() {
           const email = String(fd.get('email') || '').trim().toLowerCase();
           const newPassword = String(fd.get('newPassword') || '').trim();
           const confirmPassword = String(fd.get('confirmPassword') || '').trim();
+          const reason = String(fd.get('reason') || '').trim();
           if (newPassword && newPassword !== confirmPassword) {
             showToast('Konfirmasi password baru tidak cocok', 'error');
             return;
@@ -480,9 +499,13 @@ function renderApp() {
           const saveBtn = panel.querySelector('#own-profile-save-btn');
           if (saveBtn) saveBtn.disabled = true;
           try {
-            await appStore.updateOwnAccount({ displayName, email, newPassword });
+            const res = await appStore.updateOwnAccount({ displayName, email, newPassword, reason });
             closeModal();
-            showToast(newPassword ? 'Nama & password akun Anda berhasil diperbarui' : 'Profil akun Anda berhasil diperbarui');
+            if (res?.passwordPending) {
+              showToast(res.message || 'Pengajuan ganti password dikirim ke Master untuk disetujui.');
+            } else {
+              showToast(newPassword ? 'Nama & password akun Anda berhasil diperbarui' : 'Profil akun Anda berhasil diperbarui');
+            }
           } catch (err) {
             showToast(err.message, 'error');
             if (saveBtn) saveBtn.disabled = false;
@@ -717,10 +740,17 @@ appStore.subscribe(() => renderApp());
 
 async function bootstrap() {
   await initEnvConfig();
+  await appStore.refreshPublicApprovalPolicy({ silent: true });
   if (appStore.authSession?.mode === 'supabase') {
     appStore.pullFromCloud({ silent: true });
   }
   renderApp();
+  if (appStore.isAuthenticated()) {
+    const cur = appStore.engine.getCurrentUser();
+    if (cur && appStore.engine.isMaster(cur)) {
+      appStore.refreshMasterApprovals({ silent: false });
+    }
+  }
   if (appStore.lastAutoSettledCount > 0) {
     showToast(`${appStore.lastAutoSettledCount} pencairan platform jatuh tempo otomatis cair ke rekening rencana`);
     appStore.lastAutoSettledCount = 0;
@@ -729,3 +759,11 @@ async function bootstrap() {
 
 bootstrap();
 setInterval(checkAutoSettlements, 60 * 60 * 1000);
+setInterval(() => {
+  if (appStore.isAuthenticated()) {
+    const cur = appStore.engine.getCurrentUser();
+    if (cur && appStore.engine.isMaster(cur)) {
+      appStore.refreshMasterApprovals({ silent: false });
+    }
+  }
+}, 60 * 1000);

@@ -81,6 +81,7 @@ export function renderSettingsPage(container, ctx) {
                 .map(
                   (t) => `<button type="button" class="settings-nav-item ${activeTab === t.id ? 'active' : ''}" data-set-tab="${t.id}">
                     ${icon(t.icon, 15)} <span>${escapeHTML(t.label)}</span>
+                    ${t.id === 'users' && appStore.masterApprovals.pendingCount > 0 ? `<span class="nav-badge danger" style="margin-left:auto;">${appStore.masterApprovals.pendingCount}</span>` : ''}
                   </button>`
                 )
                 .join('')}
@@ -1374,11 +1375,95 @@ function renderCategoriesTab(container, engine) {
 /* =========================================================================
    8. PENGGUNA & HAK AKSES (Modal-First CRUD, Dipisah Master vs Karyawan)
    ========================================================================= */
+let approvalQueueFilter = 'PENDING'; // 'PENDING' | 'HISTORY'
+
 function renderUsersTab(container, engine) {
   const currentUser = engine.getCurrentUser();
   const storeName = (id) => engine.state.stores.find((s) => s.id === id)?.name || id;
   const masterUsers = engine.state.users.filter((u) => u.role === 'owner');
   const staffUsers = engine.state.users.filter((u) => u.role !== 'owner');
+
+  if (!appStore.masterApprovals.loaded && !appStore.masterApprovals.loading) {
+    appStore.refreshMasterApprovals({ silent: false });
+  }
+
+  const policy = appStore.approvalPolicy || { registrationEnabled: true, requirePasswordApproval: true };
+  const allRequests = appStore.masterApprovals.requests || [];
+  const pendingReqs = allRequests.filter((r) => r.status === 'PENDING');
+  const historyReqs = allRequests.filter((r) => r.status !== 'PENDING');
+  const shownReqs = approvalQueueFilter === 'HISTORY' ? historyReqs : pendingReqs;
+
+  const renderRequestRows = (list) => {
+    if (appStore.masterApprovals.loading && !appStore.masterApprovals.loaded) {
+      return '<tr><td colspan="5" style="color:var(--muted);text-align:center;padding:20px;">Memuat antrean pengajuan dari server...</td></tr>';
+    }
+    if (appStore.masterApprovals.error) {
+      return `<tr><td colspan="5" style="color:var(--danger);text-align:center;padding:18px;">${escapeHTML(appStore.masterApprovals.error)}</td></tr>`;
+    }
+    if (list.length === 0) {
+      return `<tr><td colspan="5" style="color:var(--muted);text-align:center;padding:20px;">${
+        approvalQueueFilter === 'HISTORY'
+          ? 'Belum ada riwayat pengajuan yang selesai diproses.'
+          : 'Tidak ada pengajuan pendaftaran akun atau ganti password yang menunggu persetujuan.'
+      }</td></tr>`;
+    }
+    return list
+      .map((r) => {
+        const isReg = r.type === 'REGISTER';
+        const typeBadge = isReg
+          ? '<span class="badge badge-info">Daftar Akun</span>'
+          : '<span class="badge badge-warning">Ganti Password</span>';
+        const statusBadge =
+          r.status === 'PENDING'
+            ? '<span class="badge badge-warning">Menunggu Master</span>'
+            : r.status === 'APPROVED'
+              ? '<span class="badge badge-success">Disetujui</span>'
+              : '<span class="badge badge-danger">Ditolak</span>';
+        const sourceText = isReg
+          ? 'Pengajuan Halaman Login'
+          : r.source === 'profile'
+            ? 'Profil Karyawan'
+            : 'Lupa Password (Login)';
+
+        return `<tr>
+          <td>
+            ${typeBadge}
+            <div style="font-size:11px;color:var(--muted);margin-top:4px;">${escapeHTML(sourceText)}</div>
+          </td>
+          <td>
+            <strong>${escapeHTML(r.displayName || '-')}</strong>
+            <div class="mono" style="font-size:11.5px;color:var(--muted);">${escapeHTML(r.email || '-')}</div>
+            ${r.reason ? `<div style="font-size:11.5px;color:var(--ink-soft);margin-top:3px;">Catatan: ${escapeHTML(r.reason)}</div>` : ''}
+          </td>
+          <td style="font-size:12px;color:var(--muted);white-space:nowrap;">
+            ${r.createdAt ? escapeHTML(formatDateTimeID(r.createdAt)) : '-'}
+          </td>
+          <td>
+            ${statusBadge}
+            ${
+              r.status !== 'PENDING'
+                ? `<div style="font-size:11px;color:var(--muted);margin-top:4px;">
+                    Oleh: <strong>${escapeHTML(r.reviewedByName || 'Master')}</strong>
+                    ${isReg && r.status === 'APPROVED' ? ` · ${r.assignedRole === 'owner' ? 'Master' : 'Karyawan'}` : ''}
+                    ${r.reviewNote ? `<div>"${escapeHTML(r.reviewNote)}"</div>` : ''}
+                  </div>`
+                : ''
+            }
+          </td>
+          <td class="col-actions">
+            ${
+              r.status === 'PENDING'
+                ? `<div class="action-group">
+                    <button type="button" class="btn btn-primary btn-sm" style="padding:4px 10px;font-size:12px;" data-approve-req="${escapeHTML(r.id)}" title="Setujui pengajuan">${icon('checkCircle', 13)} Setujui</button>
+                    <button type="button" class="act-btn act-danger" data-reject-req="${escapeHTML(r.id)}" title="Tolak pengajuan">Tolak</button>
+                  </div>`
+                : `<span style="font-size:11.5px;color:var(--muted);">${r.reviewedAt ? escapeHTML(formatDateTimeID(r.reviewedAt)) : 'Selesai'}</span>`
+            }
+          </td>
+        </tr>`;
+      })
+      .join('');
+  };
 
   const renderUserRows = (list) =>
     list.length === 0
@@ -1411,6 +1496,86 @@ function renderUsersTab(container, engine) {
           .join('');
 
   container.innerHTML = `
+    <div class="card" style="margin-bottom:16px;">
+      <div class="card-header">
+        <div>
+          <div class="card-title">Kontrol Persetujuan Master (ON / OFF)</div>
+          <div class="card-desc">Atur apakah pendaftaran akun baru &amp; ganti password wajib melalui persetujuan Master.</div>
+        </div>
+        <span class="badge ${policy.registrationEnabled ? 'badge-success' : 'badge-neutral'}">
+          Pendaftaran: ${policy.registrationEnabled ? 'ON' : 'OFF'}
+        </span>
+      </div>
+      <div class="card-body">
+        <div class="approval-policy-list">
+          <div class="approval-policy-row">
+            <div>
+              <div class="approval-policy-title">Pendaftaran Akun Baru (Berdasarkan Persetujuan Master)</div>
+              <div class="approval-policy-desc">
+                <strong>ON:</strong> Form "Ajukan Akun Baru" tampil di halaman login; akun masuk antrean dan baru aktif setelah disetujui Master (Master menentukan Hak Akses &amp; Cabang).
+                <strong>OFF:</strong> Pendaftaran mandiri di halaman login ditutup sepenuhnya.
+              </div>
+            </div>
+            <button type="button" class="approval-switch-btn ${policy.registrationEnabled ? 'is-on' : ''}" id="btn-toggle-reg-policy" role="switch" aria-checked="${Boolean(policy.registrationEnabled)}">
+              <span class="switch-track"><span class="switch-thumb"></span></span>
+              <span>${policy.registrationEnabled ? 'ON' : 'OFF'}</span>
+            </button>
+          </div>
+
+          <div class="approval-policy-row">
+            <div>
+              <div class="approval-policy-title">Persetujuan Master untuk Ganti / Reset Password</div>
+              <div class="approval-policy-desc">
+                <strong>ON:</strong> Setiap pengajuan Lupa Password di halaman login maupun ganti password oleh Karyawan wajib disetujui Master dulu sebelum aktif (Master sendiri tetap bisa ganti password langsung).
+                <strong>OFF:</strong> Ganti / reset password langsung diproses tanpa antrean.
+              </div>
+            </div>
+            <button type="button" class="approval-switch-btn ${policy.requirePasswordApproval ? 'is-on' : ''}" id="btn-toggle-pw-policy" role="switch" aria-checked="${Boolean(policy.requirePasswordApproval)}">
+              <span class="switch-track"><span class="switch-thumb"></span></span>
+              <span>${policy.requirePasswordApproval ? 'ON' : 'OFF'}</span>
+            </button>
+          </div>
+        </div>
+      </div>
+    </div>
+
+    <div class="card" style="margin-bottom:16px;">
+      <div class="card-header">
+        <div>
+          <div class="card-title" style="display:flex;align-items:center;gap:8px;">
+            Antrean Pengajuan Persetujuan Master
+            ${pendingReqs.length > 0 ? `<span class="badge badge-danger">${pendingReqs.length} Menunggu</span>` : '<span class="badge badge-success">Semua Terproses</span>'}
+          </div>
+          <div class="card-desc">Tinjau pengajuan pendaftaran akun baru (tentukan role &amp; cabang) dan pengajuan ganti password.</div>
+        </div>
+        <div style="display:flex;align-items:center;gap:8px;flex-wrap:wrap;">
+          <div class="segmented" style="display:inline-flex;gap:4px;">
+            <button type="button" class="btn btn-sm ${approvalQueueFilter === 'PENDING' ? 'btn-primary' : 'btn-secondary'}" data-req-filter="PENDING">
+              Menunggu (${pendingReqs.length})
+            </button>
+            <button type="button" class="btn btn-sm ${approvalQueueFilter === 'HISTORY' ? 'btn-primary' : 'btn-secondary'}" data-req-filter="HISTORY">
+              Riwayat (${historyReqs.length})
+            </button>
+          </div>
+          <button type="button" class="btn btn-secondary btn-sm" id="btn-refresh-approvals">${icon('repeat', 14)} Segarkan</button>
+        </div>
+      </div>
+      <div class="table-wrap">
+        <table>
+          <thead>
+            <tr>
+              <th>Jenis</th>
+              <th>Pemohon &amp; Email</th>
+              <th>Waktu Pengajuan</th>
+              <th>Status</th>
+              <th class="col-actions">Aksi Master</th>
+            </tr>
+          </thead>
+          <tbody>${renderRequestRows(shownReqs)}</tbody>
+        </table>
+      </div>
+    </div>
+
     <div class="card" style="margin-bottom:16px;">
       <div class="card-header">
         <div>
@@ -1482,6 +1647,224 @@ function renderUsersTab(container, engine) {
       </div>
     </div>
   `;
+
+  container.querySelector('#btn-toggle-reg-policy')?.addEventListener('click', async (e) => {
+    const btn = e.currentTarget;
+    btn.disabled = true;
+    try {
+      const next = !policy.registrationEnabled;
+      await appStore.updateApprovalPolicy({ registrationEnabled: next });
+      showToast(
+        next
+          ? 'Pendaftaran akun baru (dengan persetujuan Master) diaktifkan (ON)'
+          : 'Pendaftaran akun baru dari halaman login dinonaktifkan (OFF)'
+      );
+    } catch (err) {
+      showToast(err.message, 'error');
+      btn.disabled = false;
+    }
+  });
+
+  container.querySelector('#btn-toggle-pw-policy')?.addEventListener('click', async (e) => {
+    const btn = e.currentTarget;
+    btn.disabled = true;
+    try {
+      const next = !policy.requirePasswordApproval;
+      await appStore.updateApprovalPolicy({ requirePasswordApproval: next });
+      showToast(
+        next
+          ? 'Persetujuan Master untuk ganti / reset password diaktifkan (ON)'
+          : 'Persetujuan Master untuk ganti / reset password dinonaktifkan (OFF)'
+      );
+    } catch (err) {
+      showToast(err.message, 'error');
+      btn.disabled = false;
+    }
+  });
+
+  container.querySelectorAll('[data-req-filter]').forEach((btn) => {
+    btn.addEventListener('click', () => {
+      approvalQueueFilter = btn.dataset.reqFilter === 'HISTORY' ? 'HISTORY' : 'PENDING';
+      renderUsersTab(container, engine);
+    });
+  });
+
+  container.querySelector('#btn-refresh-approvals')?.addEventListener('click', async (e) => {
+    const btn = e.currentTarget;
+    btn.disabled = true;
+    await appStore.refreshMasterApprovals({ silent: false });
+    showToast('Daftar pengajuan persetujuan diperbarui');
+  });
+
+  container.querySelectorAll('[data-approve-req]').forEach((btn) => {
+    btn.addEventListener('click', () => {
+      const req = allRequests.find((x) => x.id === btn.dataset.approveReq);
+      if (!req) return;
+      if (req.type === 'REGISTER') {
+        openModal({
+          title: `Setujui Pendaftaran — ${req.displayName}`,
+          size: 'sm',
+          bodyHTML: `
+            <form id="approve-reg-modal-form" class="form-grid">
+              <div class="form-field full">
+                <label>Email Akun</label>
+                <input class="input mono" value="${escapeHTML(req.email)}" readonly style="background:var(--surface-subtle);" />
+              </div>
+              <div class="form-field full">
+                <label>Nama Tampilan <span class="req">*</span></label>
+                <input class="input" name="displayName" value="${escapeHTML(req.displayName || '')}" required />
+              </div>
+              <div class="form-field full">
+                <label>Tentukan Hak Akses (Role) <span class="req">*</span></label>
+                <select class="input" name="role" id="approve-reg-role">
+                  <option value="staff" selected>Karyawan (Fokus Penjualan &amp; Stok Cabang)</option>
+                  <option value="owner">Master / Owner (Akses Penuh Keuangan &amp; Pengaturan)</option>
+                </select>
+              </div>
+              <div class="form-field full" id="approve-reg-stores-wrap">
+                <label>Cabang yang Dibuka untuk Akun Ini</label>
+                <div style="display:flex;gap:10px;flex-wrap:wrap;padding:10px 12px;border:1px solid var(--border);border-radius:9px;background:var(--surface-subtle);">
+                  ${engine.state.stores
+                    .map(
+                      (s) =>
+                        `<label style="display:inline-flex;align-items:center;gap:6px;font-weight:500;"><input type="checkbox" name="storeIds" value="${s.id}" checked /> ${escapeHTML(s.name)}</label>`
+                    )
+                    .join('') || '<span style="font-size:12px;color:var(--muted);">Belum ada cabang aktif</span>'}
+                </div>
+              </div>
+              <div class="form-field full">
+                <label>Catatan Persetujuan (opsional)</label>
+                <input class="input" name="reviewNote" placeholder="Contoh: Disetujui sebagai Admin Cabang" />
+              </div>
+            </form>
+          `,
+          footerHTML: `
+            <button type="button" class="btn btn-secondary" data-modal-close>Batal</button>
+            <button type="submit" form="approve-reg-modal-form" class="btn btn-primary" id="btn-confirm-approve-reg">${icon('checkCircle', 14)} Setujui &amp; Aktifkan Akun</button>
+          `,
+          onMount: (panel) => {
+            const roleSel = panel.querySelector('#approve-reg-role');
+            const storesWrap = panel.querySelector('#approve-reg-stores-wrap');
+            roleSel?.addEventListener('change', () => {
+              if (storesWrap) storesWrap.style.display = roleSel.value === 'owner' ? 'none' : 'flex';
+            });
+            panel.querySelector('#approve-reg-modal-form')?.addEventListener('submit', async (ev) => {
+              ev.preventDefault();
+              const fd = new FormData(ev.target);
+              const submitBtn = panel.querySelector('#btn-confirm-approve-reg');
+              if (submitBtn) submitBtn.disabled = true;
+              try {
+                await appStore.reviewAccountRequest({
+                  id: req.id,
+                  action: 'APPROVE',
+                  displayName: String(fd.get('displayName') || '').trim(),
+                  role: fd.get('role'),
+                  storeIds: fd.getAll('storeIds'),
+                  reviewNote: String(fd.get('reviewNote') || '').trim(),
+                });
+                closeModal();
+                showToast(`Akun ${req.email} berhasil disetujui & aktif di Supabase!`);
+              } catch (err) {
+                showToast(err.message, 'error');
+                if (submitBtn) submitBtn.disabled = false;
+              }
+            });
+          },
+        });
+      } else {
+        openModal({
+          title: `Setujui Ganti Password — ${req.displayName}`,
+          size: 'sm',
+          bodyHTML: `
+            <form id="approve-pw-modal-form" class="form-grid">
+              <div class="form-field full">
+                <div style="padding:10px 12px;border-radius:9px;background:#EFF6FF;border:1px solid #BFDBFE;color:#1E40AF;font-size:12.5px;line-height:1.5;">
+                  Password baru yang diajukan oleh <strong>${escapeHTML(req.displayName)}</strong> (<span class="mono">${escapeHTML(req.email)}</span>) akan langsung diterapkan dan aktif untuk login.
+                </div>
+              </div>
+              ${req.reason ? `<div class="form-field full"><label>Alasan Pemohon</label><div style="font-size:12.5px;color:var(--ink);">${escapeHTML(req.reason)}</div></div>` : ''}
+              <div class="form-field full">
+                <label>Catatan Persetujuan Master (opsional)</label>
+                <input class="input" name="reviewNote" placeholder="Contoh: Sudah dikonfirmasi via WhatsApp" />
+              </div>
+            </form>
+          `,
+          footerHTML: `
+            <button type="button" class="btn btn-secondary" data-modal-close>Batal</button>
+            <button type="submit" form="approve-pw-modal-form" class="btn btn-primary" id="btn-confirm-approve-pw">${icon('checkCircle', 14)} Setujui &amp; Terapkan Password</button>
+          `,
+          onMount: (panel) => {
+            panel.querySelector('#approve-pw-modal-form')?.addEventListener('submit', async (ev) => {
+              ev.preventDefault();
+              const fd = new FormData(ev.target);
+              const submitBtn = panel.querySelector('#btn-confirm-approve-pw');
+              if (submitBtn) submitBtn.disabled = true;
+              try {
+                await appStore.reviewAccountRequest({
+                  id: req.id,
+                  action: 'APPROVE',
+                  reviewNote: String(fd.get('reviewNote') || '').trim(),
+                });
+                closeModal();
+                showToast(`Password baru untuk ${req.email} telah disetujui & diterapkan!`);
+              } catch (err) {
+                showToast(err.message, 'error');
+                if (submitBtn) submitBtn.disabled = false;
+              }
+            });
+          },
+        });
+      }
+    });
+  });
+
+  container.querySelectorAll('[data-reject-req]').forEach((btn) => {
+    btn.addEventListener('click', () => {
+      const req = allRequests.find((x) => x.id === btn.dataset.rejectReq);
+      if (!req) return;
+      openModal({
+        title: `Tolak Pengajuan — ${req.displayName}`,
+        size: 'sm',
+        bodyHTML: `
+          <form id="reject-req-modal-form" class="form-grid">
+            <div class="form-field full">
+              <div style="font-size:13px;color:var(--ink-soft);">
+                Anda akan menolak pengajuan <strong>${req.type === 'REGISTER' ? 'Pendaftaran Akun' : 'Ganti Password'}</strong> untuk <strong class="mono">${escapeHTML(req.email)}</strong>.
+              </div>
+            </div>
+            <div class="form-field full">
+              <label>Alasan Penolakan (opsional)</label>
+              <input class="input" name="reviewNote" placeholder="Contoh: Tidak dikenal / belum konfirmasi ke Master" />
+            </div>
+          </form>
+        `,
+        footerHTML: `
+          <button type="button" class="btn btn-secondary" data-modal-close>Batal</button>
+          <button type="submit" form="reject-req-modal-form" class="btn btn-danger" id="btn-confirm-reject-req">Tolak Pengajuan</button>
+        `,
+        onMount: (panel) => {
+          panel.querySelector('#reject-req-modal-form')?.addEventListener('submit', async (ev) => {
+            ev.preventDefault();
+            const fd = new FormData(ev.target);
+            const submitBtn = panel.querySelector('#btn-confirm-reject-req');
+            if (submitBtn) submitBtn.disabled = true;
+            try {
+              await appStore.reviewAccountRequest({
+                id: req.id,
+                action: 'REJECT',
+                reviewNote: String(fd.get('reviewNote') || '').trim(),
+              });
+              closeModal();
+              showToast(`Pengajuan ${req.email} telah ditolak`);
+            } catch (err) {
+              showToast(err.message, 'error');
+              if (submitBtn) submitBtn.disabled = false;
+            }
+          });
+        },
+      });
+    });
+  });
 
   container.querySelector('#my-master-profile-form')?.addEventListener('submit', async (e) => {
     e.preventDefault();

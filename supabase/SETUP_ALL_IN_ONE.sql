@@ -77,7 +77,7 @@ FROM auth.users u
 ON CONFLICT (id) DO NOTHING;
 
 -- ============================================================================
--- 2. CLOUD STATE WORKSPACE UTAMA (Dipakai langsung oleh sync realtime iStock)
+-- 2. CLOUD STATE WORKSPACE UTAMA & KEBIJAKAN PERSETUJUAN MASTER
 -- ============================================================================
 CREATE TABLE IF NOT EXISTS public.istock_cloud_state (
   workspace_key TEXT PRIMARY KEY DEFAULT 'default',
@@ -86,6 +86,38 @@ CREATE TABLE IF NOT EXISTS public.istock_cloud_state (
   state_json JSONB NOT NULL,
   updated_by UUID REFERENCES auth.users(id),
   updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
+);
+
+-- Pengaturan ON/OFF Persetujuan Master (Pendaftaran Akun & Ganti Password)
+CREATE TABLE IF NOT EXISTS public.account_approval_settings (
+  policy_key TEXT PRIMARY KEY DEFAULT 'default',
+  registration_enabled BOOLEAN NOT NULL DEFAULT TRUE,
+  require_password_approval BOOLEAN NOT NULL DEFAULT TRUE,
+  updated_by UUID REFERENCES auth.users(id),
+  updated_by_name TEXT NOT NULL DEFAULT '',
+  updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
+);
+
+INSERT INTO public.account_approval_settings (policy_key, registration_enabled, require_password_approval)
+VALUES ('default', TRUE, TRUE)
+ON CONFLICT DO NOTHING;
+
+-- Antrean Pengajuan Pendaftaran Akun & Pengajuan Ganti Password (Persetujuan Master)
+CREATE TABLE IF NOT EXISTS public.account_requests (
+  id TEXT PRIMARY KEY,
+  request_type TEXT NOT NULL CHECK (request_type IN ('REGISTER', 'PASSWORD_CHANGE')),
+  status TEXT NOT NULL DEFAULT 'PENDING' CHECK (status IN ('PENDING', 'APPROVED', 'REJECTED')),
+  display_name TEXT NOT NULL DEFAULT '',
+  email TEXT NOT NULL,
+  reason TEXT NOT NULL DEFAULT '',
+  source TEXT NOT NULL DEFAULT 'login',
+  assigned_role TEXT NOT NULL DEFAULT 'staff' CHECK (assigned_role IN ('owner', 'staff')),
+  assigned_store_ids TEXT[] NOT NULL DEFAULT '{}',
+  reviewed_by UUID REFERENCES auth.users(id),
+  reviewed_by_name TEXT NOT NULL DEFAULT '',
+  review_note TEXT NOT NULL DEFAULT '',
+  created_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+  reviewed_at TIMESTAMPTZ
 );
 
 -- ============================================================================
@@ -449,7 +481,8 @@ DECLARE
   tbl TEXT;
   all_tables TEXT[] := ARRAY[
     'app_user_profiles',
-    'istock_cloud_state',
+    'account_approval_settings',
+    'account_requests',
     'stores',
     'product_models',
     'iphone_colors',
@@ -482,6 +515,16 @@ BEGIN
       tbl, tbl
     );
   END LOOP;
+
+  -- Proteksi khusus istock_cloud_state: key internal (__*) hanya diakses server/service_role
+  ALTER TABLE public.istock_cloud_state ENABLE ROW LEVEL SECURITY;
+  DROP POLICY IF EXISTS "Authenticated full access istock_cloud_state" ON public.istock_cloud_state;
+  CREATE POLICY "Authenticated full access istock_cloud_state"
+    ON public.istock_cloud_state
+    FOR ALL
+    TO authenticated
+    USING (workspace_key NOT LIKE '__%')
+    WITH CHECK (workspace_key NOT LIKE '__%');
 END $$;
 
 -- ============================================================================

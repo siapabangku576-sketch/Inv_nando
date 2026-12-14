@@ -3,6 +3,7 @@ import http from 'node:http';
 import fs from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
+import { handleApprovalApi, verifyMaster } from './cloudflare/approvalHandler.js';
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const PORT = Number(process.env.PORT || 4173);
@@ -84,6 +85,30 @@ async function handleApi(req, res, urlPath) {
     return sendJson(res, 503, { error: 'SUPABASE_URL atau SUPABASE_SECRET_KEY belum dikonfigurasi di .env server.' });
   }
 
+  // 0. Master Approval Policy & Account/Password Request routes
+  if (
+    urlPath.startsWith('/api/auth/') ||
+    urlPath === '/api/supabase/approvals' ||
+    urlPath === '/api/supabase/approval-policy' ||
+    urlPath === '/api/supabase/approvals/review'
+  ) {
+    try {
+      const body = req.method === 'POST' ? await readBody(req) : null;
+      const result = await handleApprovalApi({
+        method: req.method,
+        urlPath,
+        authHeader: req.headers.authorization || '',
+        body,
+        sbUrl: SB_URL,
+        sbPub: SB_PUB,
+        sbSecret: SB_SECRET,
+      });
+      if (result) return sendJson(res, result.status, result.data);
+    } catch (err) {
+      return sendJson(res, 500, { error: err.message });
+    }
+  }
+
   // 1. Health & Schema check (uses secret key server-side only to inspect available tables)
   if (req.method === 'GET' && urlPath === '/api/supabase/health') {
     try {
@@ -106,9 +131,11 @@ async function handleApi(req, res, urlPath) {
     }
   }
 
-  // 2. Auto-confirmed user creation via Supabase Auth Admin API (server-side only!)
+  // 2. Auto-confirmed user creation via Supabase Auth Admin API (Master-only!)
   if (req.method === 'POST' && urlPath === '/api/supabase/admin-register') {
     try {
+      const auth = await verifyMaster(req.headers.authorization || '', SB_URL, SB_PUB, SB_SECRET);
+      if (!auth.ok) return sendJson(res, auth.status, { error: auth.error });
       const body = await readBody(req);
       const email = String(body.email || '').trim().toLowerCase();
       const password = String(body.password || '');
@@ -240,7 +267,7 @@ async function handleApi(req, res, urlPath) {
 const server = http.createServer((req, res) => {
   const urlPath = decodeURIComponent((req.url || '/').split('?')[0]);
 
-  if (urlPath === '/api/config' || urlPath.startsWith('/api/supabase/')) {
+  if (urlPath === '/api/config' || urlPath.startsWith('/api/supabase/') || urlPath.startsWith('/api/auth/')) {
     handleApi(req, res, urlPath).catch((err) => sendJson(res, 500, { error: err.message }));
     return;
   }

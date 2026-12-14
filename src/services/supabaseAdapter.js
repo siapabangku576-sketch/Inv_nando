@@ -214,7 +214,7 @@ export class SupabaseAdapter {
       try {
         const res = await fetch('/api/supabase/admin-register', {
           method: 'POST',
-          headers: { 'Content-Type': 'application/json' },
+          headers: this._bridgeHeaders(),
           body: JSON.stringify({ email: cleanEmail, password, displayName, role, storeIds }),
         });
         if (res.ok) {
@@ -301,7 +301,7 @@ export class SupabaseAdapter {
       try {
         const res = await fetch('/api/supabase/admin-update-user', {
           method: 'POST',
-          headers: { 'Content-Type': 'application/json' },
+          headers: this._bridgeHeaders(),
           body: JSON.stringify({
             userId,
             currentEmail: cleanCurrentEmail,
@@ -390,6 +390,64 @@ export class SupabaseAdapter {
       if (err.status === 404 || err.code === 'PGRST205') return false;
       throw err;
     }
+  }
+
+  _bridgeHeaders() {
+    const headers = { 'Content-Type': 'application/json' };
+    const token = this.getStoredSession()?.accessToken;
+    if (token) headers.Authorization = `Bearer ${token}`;
+    return headers;
+  }
+
+  async _bridgeRequest(url, { method = 'GET', body = null } = {}) {
+    const res = await fetch(url, {
+      method,
+      headers: this._bridgeHeaders(),
+      body: body !== null ? JSON.stringify(body) : undefined,
+    });
+    const json = await res.json().catch(() => ({}));
+    if (!res.ok) {
+      const err = new Error(json.error || `Permintaan gagal diproses (HTTP ${res.status}).`);
+      err.status = res.status;
+      throw err;
+    }
+    return json;
+  }
+
+  async getPublicApprovalPolicy() {
+    return this._bridgeRequest('/api/auth/public-policy');
+  }
+
+  async requestRegistration({ displayName, email, password, reason = '' }) {
+    return this._bridgeRequest('/api/auth/request-registration', {
+      method: 'POST',
+      body: { displayName, email, password, reason },
+    });
+  }
+
+  async requestPasswordChange({ email, newPassword, reason = '', source = 'login', displayName = '' }) {
+    return this._bridgeRequest('/api/auth/request-password-change', {
+      method: 'POST',
+      body: { email, newPassword, reason, source, displayName },
+    });
+  }
+
+  async fetchMasterApprovals() {
+    return this._bridgeRequest('/api/supabase/approvals');
+  }
+
+  async updateMasterApprovalPolicy({ registrationEnabled, requirePasswordApproval }) {
+    return this._bridgeRequest('/api/supabase/approval-policy', {
+      method: 'POST',
+      body: { registrationEnabled, requirePasswordApproval },
+    });
+  }
+
+  async reviewMasterApproval({ id, action, displayName, role, storeIds, reviewNote = '' }) {
+    return this._bridgeRequest('/api/supabase/approvals/review', {
+      method: 'POST',
+      body: { id, action, displayName, role, storeIds, reviewNote },
+    });
   }
 
   async callRpc(fnName, params = {}, accessToken = null) {
