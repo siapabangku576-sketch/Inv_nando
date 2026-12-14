@@ -31,5 +31,6 @@ function copySafe(srcRel, destRel = srcRel) {
 copySafe('index.html');
 copySafe('assets');
 copySafe('src');
+copySafe('supabase/SETUP_ALL_IN_ONE.sql');
 
-console.log('Cloudflare static bundle ready at ./dist (index.html, assets/, src/)');
+console.log('Cloudflare static bundle ready at ./dist (index.html, assets/, src/, supabase/SETUP_ALL_IN_ONE.sql)');
