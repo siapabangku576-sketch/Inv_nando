@@ -351,6 +351,22 @@ export class SupabaseAdapter {
     this.saveSession(null);
   }
 
+  countOperationalRecords(state) {
+    if (!state || typeof state !== 'object') return 0;
+    return (
+      (state.inventoryUnits?.length || 0) +
+      (state.sales?.length || 0) +
+      (state.payments?.length || 0) +
+      (state.expenses?.length || 0) +
+      (state.transfers?.length || 0) +
+      (state.capitalTransactions?.length || 0) +
+      (state.stockOpnames?.length || 0) +
+      (state.resellerOrders?.length || 0) +
+      (state.barters?.length || 0) +
+      (state.journalEntries?.length || 0)
+    );
+  }
+
   async pullCloudState(accessToken = null) {
     const token = accessToken || this.getStoredSession()?.accessToken;
     if (!token) return null;
@@ -361,11 +377,12 @@ export class SupabaseAdapter {
       );
       if (Array.isArray(rows) && rows[0]?.state_json) {
         return {
+          exists: true,
           state: rows[0].state_json,
           updatedAt: rows[0].updated_at,
         };
       }
-      return null;
+      return { exists: false, state: null, updatedAt: null };
     } catch (err) {
       // Table not created yet (404 / PGRST205) -> return null gracefully
       if (err.status === 404 || err.code === 'PGRST205') return null;
@@ -373,11 +390,38 @@ export class SupabaseAdapter {
     }
   }
 
-  async pushCloudState(state, accessToken = null) {
+  async pushCloudState(state, accessToken = null, { allowEmptyOverwrite = false } = {}) {
     const session = this.getStoredSession();
     const token = accessToken || session?.accessToken;
     if (!token || !state) return false;
     try {
+      // Safety guard: never allow an empty/stale local state to wipe a non-empty cloud database
+      const localCount = this.countOperationalRecords(state);
+      const remote = await this.pullCloudState(token).catch(() => null);
+      if (remote?.exists && remote.state) {
+        const remoteCount = this.countOperationalRecords(remote.state);
+        if (remoteCount > 0 && localCount === 0 && !allowEmptyOverwrite) {
+          console.warn('[iStock] Blocked accidental empty overwrite of non-empty cloud database.');
+          return 'blocked_empty_overwrite';
+        }
+        // Automatically preserve a rolling safety snapshot of previous non-empty state in Supabase
+        if (remoteCount > 0) {
+          this._request('/rest/v1/istock_cloud_state?on_conflict=workspace_key', {
+            method: 'POST',
+            token,
+            extraHeaders: { Prefer: 'resolution=merge-duplicates,return=minimal' },
+            body: {
+              workspace_key: 'backup_prev',
+              business_name: remote.state.business?.name || 'iStock Backup',
+              schema_version: remote.state.schemaVersion || 4,
+              state_json: remote.state,
+              updated_by: session?.user?.id || null,
+              updated_at: remote.updatedAt || new Date().toISOString(),
+            },
+          }).catch(() => {});
+        }
+      }
+
       await this._request('/rest/v1/istock_cloud_state?on_conflict=workspace_key', {
         method: 'POST',
         token,
@@ -385,7 +429,7 @@ export class SupabaseAdapter {
         body: {
           workspace_key: WORKSPACE_KEY,
           business_name: state.business?.name || 'iStock Indonesia',
-          schema_version: state.schemaVersion || 3,
+          schema_version: state.schemaVersion || 4,
           state_json: state,
           updated_by: session?.user?.id || null,
           updated_at: new Date().toISOString(),

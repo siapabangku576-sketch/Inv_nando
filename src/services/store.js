@@ -18,11 +18,13 @@ class AppStore {
   constructor() {
     this.listeners = new Set();
     this.engine = null;
+    this._cloudHydrated = false;
     this.authSession = null;
     this.lastAutoSettledCount = 0;
     this.cloudSyncStatus = 'idle'; // 'idle' | 'syncing' | 'synced' | 'schema_missing' | 'error'
     this.lastCloudSyncAt = null;
     this._syncTimer = null;
+    this._cloudHydrated = false;
     this.approvalPolicy = {
       registrationEnabled: true,
       requirePasswordApproval: true,
@@ -100,7 +102,8 @@ class AppStore {
           this.pullFromCloud({ silent: true });
         }
       } else {
-        this.authSession = null;
+        this._cloudHydrated = false;
+    this.authSession = null;
         this._saveAuthSession(null);
       }
     }
@@ -133,11 +136,12 @@ class AppStore {
     }
   }
 
-  _scheduleCloudPush(state) {
+  _scheduleCloudPush(state, { allowEmptyOverwrite = false } = {}) {
     if (!supabaseAdapter.isSupabaseMode() || this.authSession?.mode !== 'supabase') return;
+    if (!this._cloudHydrated && !allowEmptyOverwrite) return;
     if (this._syncTimer) clearTimeout(this._syncTimer);
     this._syncTimer = setTimeout(() => {
-      this.pushToCloud(state, { silent: true });
+      this.pushToCloud(state, { silent: true, allowEmptyOverwrite });
     }, 800);
   }
 
@@ -146,7 +150,7 @@ class AppStore {
     try {
       this.cloudSyncStatus = 'syncing';
       const cloud = await supabaseAdapter.pullCloudState();
-      if (cloud?.state && cloud.state.business && Array.isArray(cloud.state.journalEntries)) {
+      if (cloud?.exists && cloud.state && cloud.state.business && Array.isArray(cloud.state.journalEntries)) {
         const activeUid = this.authSession?.userId || this.engine.state.currentUserId;
         const missingNewFields =
           !Array.isArray(cloud.state.unitOrigins) ||
@@ -159,10 +163,10 @@ class AppStore {
         if (needsCleanMigration) {
           this.engine.clearDatabaseKeepSettings({ preserveOpeningFinance: !this.engine.state.isDemo });
         }
-        // Ensure active Supabase user exists in restored state
+        // Ensure active Supabase user exists in restored state WITHOUT triggering premature cloud push
         const sbSession = supabaseAdapter.getStoredSession();
         if (sbSession?.user) {
-          const synced = this.engine.syncExternalAuthUser(sbSession.user);
+          const synced = this.engine.syncExternalAuthUser(sbSession.user, { silent: true });
           this.engine.state.currentUserId = synced.id;
           if (this.authSession) {
             this.authSession.userId = synced.id;
@@ -172,6 +176,7 @@ class AppStore {
           this.engine.state.currentUserId = activeUid;
         }
         this._persist(this.engine.state);
+        this._cloudHydrated = true;
         if (needsCleanMigration || missingNewFields) {
           await supabaseAdapter.pushCloudState(this.engine.state);
         }
@@ -180,11 +185,16 @@ class AppStore {
         if (!silent) this._emit();
         return true;
       }
-      // Cloud row not yet initialized — seed cloud with current state
-      const pushed = await supabaseAdapter.pushCloudState(this.engine.state);
-      this.cloudSyncStatus = pushed ? 'synced' : 'schema_missing';
-      if (pushed) this.lastCloudSyncAt = new Date().toISOString();
-      return pushed;
+      // ONLY seed cloud if PostgREST explicitly confirmed 0 rows (exists === false), never on auth/network null!
+      if (cloud && cloud.exists === false) {
+        const pushed = await supabaseAdapter.pushCloudState(this.engine.state, null, { allowEmptyOverwrite: true });
+        this._cloudHydrated = Boolean(pushed);
+        this.cloudSyncStatus = pushed ? 'synced' : 'schema_missing';
+        if (pushed) this.lastCloudSyncAt = new Date().toISOString();
+        return Boolean(pushed);
+      }
+      this.cloudSyncStatus = 'schema_missing';
+      return false;
     } catch (err) {
       this.cloudSyncStatus = 'error';
       if (!silent) throw err;
@@ -192,14 +202,20 @@ class AppStore {
     }
   }
 
-  async pushToCloud(state = null, { silent = false } = {}) {
+  async pushToCloud(state = null, { silent = false, allowEmptyOverwrite = false } = {}) {
     if (!supabaseAdapter.isSupabaseMode()) return false;
+    if (!this._cloudHydrated && !allowEmptyOverwrite) return false;
     try {
       this.cloudSyncStatus = 'syncing';
-      const ok = await supabaseAdapter.pushCloudState(state || this.engine.state);
-      this.cloudSyncStatus = ok ? 'synced' : 'schema_missing';
-      if (ok) this.lastCloudSyncAt = new Date().toISOString();
-      return ok;
+      const result = await supabaseAdapter.pushCloudState(state || this.engine.state, null, { allowEmptyOverwrite });
+      if (result === 'blocked_empty_overwrite') {
+        // Recover by pulling the real non-empty cloud state instead of overwriting it!
+        await this.pullFromCloud({ silent: false });
+        return false;
+      }
+      this.cloudSyncStatus = result ? 'synced' : 'schema_missing';
+      if (result) this.lastCloudSyncAt = new Date().toISOString();
+      return Boolean(result);
     } catch (err) {
       this.cloudSyncStatus = 'error';
       if (!silent) throw err;
@@ -218,8 +234,13 @@ class AppStore {
 
       if (supabaseAdapter.isSupabaseMode()) {
         try {
+          if (this._syncTimer) {
+            clearTimeout(this._syncTimer);
+            this._syncTimer = null;
+          }
+          this._cloudHydrated = false;
           const sbSession = await supabaseAdapter.signInWithPassword(cleanEmail, rawPass);
-          const synced = this.engine.syncExternalAuthUser(sbSession.user);
+          const synced = this.engine.syncExternalAuthUser(sbSession.user, { silent: true });
           this.authSession = { userId: synced.id, mode: 'supabase', email: synced.email, loggedInAt: new Date().toISOString() };
           this._saveAuthSession(this.authSession);
           await this.pullFromCloud({ silent: true });
@@ -264,7 +285,7 @@ class AppStore {
                   if (sbSession?.accessToken) {
                     this.authSession = { ...this.authSession, mode: 'supabase' };
                     this._saveAuthSession(this.authSession);
-                    this.pushToCloud(this.engine.state, { silent: true });
+                    this.pullFromCloud({ silent: true });
                   }
                 } catch {
                   // keep active session
@@ -640,6 +661,7 @@ class AppStore {
       loading: false,
       error: '',
     };
+    this._cloudHydrated = false;
     this.authSession = null;
     this._saveAuthSession(null);
     this._emit();
@@ -691,7 +713,7 @@ class AppStore {
   clearDatabaseKeepSettings({ preserveOpeningFinance = false } = {}) {
     this.engine.clearDatabaseKeepSettings({ preserveOpeningFinance });
     this._persist(this.engine.state);
-    this._scheduleCloudPush(this.engine.state);
+    this._scheduleCloudPush(this.engine.state, { allowEmptyOverwrite: true });
     this._emit();
   }
 
@@ -703,7 +725,7 @@ class AppStore {
       this._emit();
     });
     this._persist(this.engine.state);
-    this._scheduleCloudPush(this.engine.state);
+    this._scheduleCloudPush(this.engine.state, { allowEmptyOverwrite: true });
     if (!this.authSession) {
       this.authSession = { userId: this.engine.state.currentUserId, mode: 'local', loggedInAt: new Date().toISOString() };
       this._saveAuthSession(this.authSession);

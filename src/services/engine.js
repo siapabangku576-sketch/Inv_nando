@@ -266,7 +266,7 @@ export class IStockEngine {
     return user;
   }
 
-  syncExternalAuthUser({ id, email, displayName, role = 'staff', storeIds = [], password = '' }) {
+  syncExternalAuthUser({ id, email, displayName, role = 'staff', storeIds = [], password = '' }, { silent = false } = {}) {
     const cleanEmail = String(email || '').trim().toLowerCase();
     let user = this.state.users.find((u) => u.id === id || (cleanEmail && (u.email || '').toLowerCase() === cleanEmail));
     const resolvedRole = role === 'owner' ? 'owner' : 'staff';
@@ -317,7 +317,7 @@ export class IStockEngine {
       }
     }
     this.state.currentUserId = user.id;
-    this._notify();
+    if (!silent) this._notify();
     return user;
   }
 
