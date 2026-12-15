@@ -742,7 +742,7 @@ async function bootstrap() {
   await initEnvConfig();
   await appStore.refreshPublicApprovalPolicy({ silent: true });
   if (appStore.authSession?.mode === 'supabase') {
-    appStore.pullFromCloud({ silent: true });
+    await appStore.pullFromCloud({ silent: true });
   }
   renderApp();
   if (appStore.isAuthenticated()) {

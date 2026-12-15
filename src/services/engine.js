@@ -167,9 +167,12 @@ export class IStockEngine {
       'resellerTippers',
       'resellerSuppliers',
       'savedContacts',
-      'coa',
+      'chartOfAccounts',
       'journalEntries',
       'auditLogs',
+      'capitalTransactions',
+      'settlementAllocations',
+      'draftTransactions',
     ];
     for (const k of arrayFields) {
       if (!Array.isArray(this.state[k])) this.state[k] = empty[k] || [];
@@ -583,9 +586,11 @@ export class IStockEngine {
     const inUse =
       this.state.inventoryUnits.some((u) => u.currentStoreId === storeId || u.purchaseStoreId === storeId) ||
       this.state.sales.some((s) => s.storeId === storeId) ||
-      this.state.expenses.some((e) => e.storeId === storeId) ||
-      this.state.accounts.some((a) => a.storeId === storeId);
-    if (inUse) throw new Error('Cabang masih terhubung ke data unit, rekening, atau transaksi — nonaktifkan saja');
+      this.state.expenses.some((e) => e.storeId === storeId);
+    if (inUse) throw new Error('Cabang masih terhubung ke data unit atau transaksi — nonaktifkan saja');
+    for (const acc of this.state.accounts || []) {
+      if (acc.storeId === storeId) acc.storeId = null;
+    }
     this.state.stores = this.state.stores.filter((s) => s.id !== storeId);
     this._logAudit('DELETE_STORE', 'stores', storeId, store, null);
     this._notify();

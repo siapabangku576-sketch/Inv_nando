@@ -18,16 +18,6 @@ class AppStore {
   constructor() {
     this.listeners = new Set();
     this.engine = null;
-    this._cloudHydrated = false;
-    this._lastSyncedRevision = null;
-    this.cloudBackups = {
-      current: null,
-      snapshots: [],
-      loaded: false,
-      attempted: false,
-      loading: false,
-      error: '',
-    };
     this.authSession = null;
     this.lastAutoSettledCount = 0;
     this.cloudSyncStatus = 'idle'; // 'idle' | 'syncing' | 'synced' | 'schema_missing' | 'error'
@@ -35,6 +25,9 @@ class AppStore {
     this._syncTimer = null;
     this._cloudHydrated = false;
     this._lastSyncedRevision = null;
+    this._pushInFlight = false;
+    this._pushQueued = false;
+    this._queuedPushOpts = { allowEmptyOverwrite: false, force: false };
     this.cloudBackups = {
       current: null,
       snapshots: [],
@@ -116,22 +109,10 @@ class AppStore {
       const exists = this.engine.state.users.find((u) => u.id === this.authSession.userId && u.isActive);
       if (exists) {
         this.engine.state.currentUserId = exists.id;
-        // Background cloud refresh if logged in with Supabase
-        if (this.authSession.mode === 'supabase' && supabaseAdapter.isSupabaseMode()) {
-          this.pullFromCloud({ silent: true });
-        }
       } else {
         this._cloudHydrated = false;
-    this._lastSyncedRevision = null;
-    this.cloudBackups = {
-      current: null,
-      snapshots: [],
-      loaded: false,
-      attempted: false,
-      loading: false,
-      error: '',
-    };
-    this.authSession = null;
+        this._lastSyncedRevision = null;
+        this.authSession = null;
         this._saveAuthSession(null);
       }
     }
@@ -165,12 +146,34 @@ class AppStore {
   }
 
   _scheduleCloudPush(state, { allowEmptyOverwrite = false, force = false } = {}) {
-    if (!supabaseAdapter.isSupabaseMode() || this.authSession?.mode !== 'supabase') return;
-    if (!this._cloudHydrated && !allowEmptyOverwrite && !force) return;
+    if (!supabaseAdapter.isSupabaseMode()) return;
+    if (this.authSession && this.authSession.mode !== 'supabase' && supabaseAdapter.getStoredSession()?.accessToken) {
+      this.authSession = { ...this.authSession, mode: 'supabase' };
+      this._saveAuthSession(this.authSession);
+    }
+    if (this.authSession?.mode !== 'supabase') return;
+    if (!this._cloudHydrated && !allowEmptyOverwrite && !force) {
+      // Queue push so it flushes automatically once hydration finishes instead of silently dropping!
+      this._pushQueued = true;
+      this._queuedPushOpts = {
+        allowEmptyOverwrite: this._queuedPushOpts.allowEmptyOverwrite || allowEmptyOverwrite,
+        force: this._queuedPushOpts.force || force,
+      };
+      return;
+    }
+    if (this._pushInFlight) {
+      this._pushQueued = true;
+      this._queuedPushOpts = {
+        allowEmptyOverwrite: this._queuedPushOpts.allowEmptyOverwrite || allowEmptyOverwrite,
+        force: this._queuedPushOpts.force || force,
+      };
+      return;
+    }
     if (this._syncTimer) clearTimeout(this._syncTimer);
     this._syncTimer = setTimeout(() => {
-      this.pushToCloud(state, { silent: true, allowEmptyOverwrite, force });
-    }, 800);
+      this._syncTimer = null;
+      this.pushToCloud(this.engine.state, { silent: true, allowEmptyOverwrite, force });
+    }, 450);
   }
 
   async pullFromCloud({ silent = false } = {}) {
@@ -229,7 +232,34 @@ class AppStore {
 
   async pushToCloud(state = null, { silent = false, allowEmptyOverwrite = false, force = false } = {}) {
     if (!supabaseAdapter.isSupabaseMode()) return false;
-    if (!this._cloudHydrated && !allowEmptyOverwrite && !force) return false;
+    if (this._pushInFlight) {
+      this._pushQueued = true;
+      this._queuedPushOpts = {
+        allowEmptyOverwrite: this._queuedPushOpts.allowEmptyOverwrite || allowEmptyOverwrite,
+        force: this._queuedPushOpts.force || force,
+      };
+      return true;
+    }
+
+    // If not yet hydrated (e.g. slow initial pull), verify cloud state safely before pushing
+    if (!this._cloudHydrated && !allowEmptyOverwrite && !force) {
+      try {
+        const remote = await supabaseAdapter.pullCloudState();
+        const remoteCount = remote?.exists ? supabaseAdapter.countOperationalRecords(remote.state) : 0;
+        const localCount = supabaseAdapter.countOperationalRecords(state || this.engine.state);
+        if (remote?.exists && remoteCount > 0 && localCount === 0) {
+          await this.pullFromCloud({ silent: false });
+          return false;
+        }
+        this._lastSyncedRevision = Number(remote?.state?.syncRevision || 0);
+        this._cloudHydrated = true;
+      } catch {
+        // Proceed with server-side sync-push which enforces locks authoritatively
+        this._cloudHydrated = true;
+      }
+    }
+
+    this._pushInFlight = true;
     try {
       this.cloudSyncStatus = 'syncing';
       const targetState = state || this.engine.state;
@@ -275,6 +305,16 @@ class AppStore {
       this.cloudSyncStatus = 'error';
       if (!silent) throw err;
       return false;
+    } finally {
+      this._pushInFlight = false;
+      if (this._pushQueued) {
+        const nextOpts = { ...this._queuedPushOpts };
+        this._pushQueued = false;
+        this._queuedPushOpts = { allowEmptyOverwrite: false, force: false };
+        setTimeout(() => {
+          this.pushToCloud(this.engine.state, { silent: true, ...nextOpts });
+        }, 120);
+      }
     }
   }
 

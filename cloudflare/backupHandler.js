@@ -250,13 +250,16 @@ export async function handleBackupSyncApi({ method, urlPath, authHeader = '', bo
       };
     }
 
-    // LOCK 2: Never let an older browser tab overwrite newer changes committed from another device
+    // LOCK 2: Never let an older browser tab from another user/device overwrite newer commits
+    // (Allow the same user's active session to commit consecutive CRUD edits smoothly unless trying to shrink data)
+    const isSameUser = Boolean(remoteRow?.updated_by && auth.user?.id && remoteRow.updated_by === auth.user.id);
     if (
       remoteState &&
       remoteRevision > 0 &&
       expectedRevision !== null &&
       expectedRevision < remoteRevision &&
-      !forceOverwrite
+      !forceOverwrite &&
+      (!isSameUser || localCount < remoteCount)
     ) {
       return {
         status: 409,
