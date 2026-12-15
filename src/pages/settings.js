@@ -2117,52 +2117,24 @@ function renderBackupAuditTab(container, engine) {
       </div>
     </div>
 
-    <div class="grid-2" style="margin-bottom:16px;">
-      <div class="card">
-        <div class="card-header">
-          <div>
-            <div class="card-title">Backup Lokal (File JSON) &amp; Reset</div>
-            <div class="card-desc">Unduh file cadangan ke komputer/HP atau pulihkan dari file JSON (otomatis backup dulu sebelum restore).</div>
-          </div>
-        </div>
-        <div class="card-body" style="display:flex;flex-direction:column;gap:12px;">
-          <div style="display:flex;gap:8px;flex-wrap:wrap;">
-            <button type="button" class="btn btn-primary btn-sm" id="btn-export-json">${icon('download', 14)} Unduh Backup JSON</button>
-            <label class="btn btn-secondary btn-sm" style="cursor:pointer;">
-              ${icon('upload', 14)} Pulihkan dari File JSON
-              <input type="file" id="input-import-json" accept="application/json" style="display:none;" />
-            </label>
-          </div>
-          <hr style="border:none;border-top:1px solid var(--border);margin:4px 0;" />
-          <div style="display:flex;gap:8px;flex-wrap:wrap;">
-            <button type="button" class="btn btn-danger btn-sm" id="btn-clear-keep-settings">Kosongkan Data (Simpan Pengaturan)</button>
-            <button type="button" class="btn btn-secondary btn-sm" id="btn-reset-clean">Reset Total Semua</button>
-          </div>
+    <div class="card" style="margin-bottom:16px;">
+      <div class="card-header">
+        <div>
+          <div class="card-title">Backup Lokal (File JSON) &amp; Reset</div>
+          <div class="card-desc">Unduh file cadangan ke komputer/HP atau pulihkan dari file JSON (otomatis backup dulu sebelum restore).</div>
         </div>
       </div>
-
-      <div class="card">
-        <div class="card-header">
-          <div>
-            <div class="card-title">Sinkronisasi Cloud Supabase</div>
-            <div class="card-desc">Data tersinkron otomatis ke Supabase dengan kunci revisi &amp; cadangan otomatis.</div>
-          </div>
-          <span class="badge ${isCloudConnected ? 'badge-success' : 'badge-neutral'}">${isCloudConnected ? 'Online Aktif' : 'Siap Online'}</span>
+      <div class="card-body" style="display:flex;justify-content:space-between;align-items:center;gap:12px;flex-wrap:wrap;">
+        <div style="display:flex;gap:8px;flex-wrap:wrap;">
+          <button type="button" class="btn btn-primary btn-sm" id="btn-export-json">${icon('download', 14)} Unduh Backup JSON</button>
+          <label class="btn btn-secondary btn-sm" style="cursor:pointer;">
+            ${icon('upload', 14)} Pulihkan dari File JSON
+            <input type="file" id="input-import-json" accept="application/json" style="display:none;" />
+          </label>
         </div>
-        <div class="card-body" style="display:flex;flex-direction:column;gap:12px;">
-          <div style="font-size:12.5px;color:var(--muted);">
-            ${
-              appStore.lastCloudSyncAt
-                ? `Sinkronisasi terakhir: <strong>${formatDateTimeID(appStore.lastCloudSyncAt)}</strong> · Revisi <strong>#${revNum}</strong>`
-                : 'Klik <strong>Tarik Data Cloud</strong> atau <strong>Simpan ke Cloud</strong> untuk sinkronisasi manual.'
-            }
-          </div>
-          <div style="display:flex;gap:8px;flex-wrap:wrap;">
-            <button type="button" class="btn btn-primary btn-sm" id="btn-pull-sb">${icon('download', 13)} Tarik Data Terbaru</button>
-            <button type="button" class="btn btn-secondary btn-sm" id="btn-sync-sb">${icon('repeat', 13)} Simpan ke Cloud</button>
-            <button type="button" class="btn btn-secondary btn-sm" id="btn-test-sb">Uji Koneksi</button>
-            <button type="button" class="btn btn-secondary btn-sm" id="btn-copy-sb-sql">${icon('copy', 13)} Salin SQL Schema</button>
-          </div>
+        <div style="display:flex;gap:8px;flex-wrap:wrap;">
+          <button type="button" class="btn btn-danger btn-sm" id="btn-clear-keep-settings">Kosongkan Data (Simpan Pengaturan)</button>
+          <button type="button" class="btn btn-secondary btn-sm" id="btn-reset-clean">Reset Total Semua</button>
         </div>
       </div>
     </div>
@@ -2374,51 +2346,6 @@ function renderBackupAuditTab(container, engine) {
         showToast('Sistem direset ke data bisnis kosong');
       },
     });
-  });
-
-  container.querySelector('#btn-pull-sb')?.addEventListener('click', async () => {
-    try {
-      const ok = await appStore.pullFromCloud({ silent: false });
-      if (ok) showToast('Data terbaru berhasil ditarik dari cloud Supabase!');
-      else showToast('Belum ada data di cloud Supabase.', 'warning');
-    } catch (err) {
-      showToast(err.message, 'error');
-    }
-  });
-
-  container.querySelector('#btn-test-sb')?.addEventListener('click', async () => {
-    try {
-      const res = await supabaseAdapter.testConnection();
-      showToast(res.message, res.dbReady ? 'success' : 'warning');
-    } catch (err) {
-      showToast(err.message, 'error');
-    }
-  });
-
-  container.querySelector('#btn-copy-sb-sql')?.addEventListener('click', async () => {
-    try {
-      const r = await fetch('supabase/SETUP_ALL_IN_ONE.sql');
-      if (!r.ok) throw new Error('File SQL setup tidak ditemukan');
-      const sql = await r.text();
-      await navigator.clipboard.writeText(sql);
-      showToast('SQL Setup disalin! Tempel & klik Run di SQL Editor.');
-    } catch (err) {
-      showToast(err.message, 'error');
-    }
-  });
-
-  container.querySelector('#btn-sync-sb')?.addEventListener('click', async () => {
-    try {
-      const ok = await appStore.pushToCloud(engine.state, { silent: false });
-      if (ok) {
-        await appStore.refreshCloudBackups({ silent: true, force: true });
-        showToast('Data berhasil disinkronkan ke server cloud!');
-      } else {
-        showToast('Sinkronisasi dilindungi: data cloud terbaru sudah ditarik ke layar Anda.', 'warning');
-      }
-    } catch (err) {
-      showToast(err.message, 'error');
-    }
   });
 }
 
