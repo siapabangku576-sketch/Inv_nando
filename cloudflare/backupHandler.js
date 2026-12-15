@@ -236,8 +236,16 @@ export async function handleBackupSyncApi({ method, urlPath, authHeader = '', bo
     const remoteCount = countOperationalRecords(remoteState);
     const localCount = countOperationalRecords(incomingState);
 
-    // LOCK 1: Never let an empty/stale local state wipe a non-empty cloud database
-    if (remoteState && remoteCount > 0 && localCount === 0 && !allowEmptyOverwrite) {
+    const isSameWorkspace = Boolean(
+      remoteState?.business?.id && incomingState?.business?.id && remoteState.business.id === incomingState.business.id
+    );
+    const isSyncedRevision = expectedRevision !== null && expectedRevision === remoteRevision;
+    const isIntentionalLastDelete =
+      Boolean(body?.explicitMutation) && isSameWorkspace && isSyncedRevision && remoteCount <= 10;
+
+    // LOCK 1: Never let an empty/stale browser wipe a non-empty cloud database
+    // (Allows an already-synced user to intentionally delete their last remaining transaction, while still saving an auto-snapshot first!)
+    if (remoteState && remoteCount > 0 && localCount === 0 && !allowEmptyOverwrite && !isIntentionalLastDelete) {
       return {
         status: 409,
         data: {

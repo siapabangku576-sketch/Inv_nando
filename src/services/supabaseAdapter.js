@@ -390,7 +390,11 @@ export class SupabaseAdapter {
     }
   }
 
-  async pushCloudState(state, accessToken = null, { expectedRevision = null, allowEmptyOverwrite = false, force = false } = {}) {
+  async pushCloudState(
+    state,
+    accessToken = null,
+    { expectedRevision = null, allowEmptyOverwrite = false, force = false, explicitMutation = false } = {}
+  ) {
     const session = this.getStoredSession();
     const token = accessToken || session?.accessToken;
     if (!token || !state) return false;
@@ -408,6 +412,7 @@ export class SupabaseAdapter {
               expectedRevision,
               allowEmptyOverwrite,
               force,
+              explicitMutation,
             }),
           });
           if (res.status === 401 && !retried) {
@@ -452,7 +457,9 @@ export class SupabaseAdapter {
       const remote = await this.pullCloudState(token).catch(() => null);
       if (remote?.exists && remote.state) {
         const remoteCount = this.countOperationalRecords(remote.state);
-        if (remoteCount > 0 && localCount === 0 && !allowEmptyOverwrite) {
+        const sameBiz = Boolean(remote.state.business?.id && state.business?.id && remote.state.business.id === state.business.id);
+        const intentionalLastDel = explicitMutation && sameBiz && remoteCount <= 10;
+        if (remoteCount > 0 && localCount === 0 && !allowEmptyOverwrite && !intentionalLastDel) {
           console.warn('[iStock] Blocked accidental empty overwrite of non-empty cloud database.');
           return {
             ok: false,

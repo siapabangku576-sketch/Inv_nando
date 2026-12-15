@@ -27,7 +27,7 @@ class AppStore {
     this._lastSyncedRevision = null;
     this._pushInFlight = false;
     this._pushQueued = false;
-    this._queuedPushOpts = { allowEmptyOverwrite: false, force: false };
+    this._queuedPushOpts = { allowEmptyOverwrite: false, force: false, explicitMutation: false };
     this.cloudBackups = {
       current: null,
       snapshots: [],
@@ -89,7 +89,7 @@ class AppStore {
     const initialState = loaded || createCleanSettingsState();
     this.engine = new IStockEngine(initialState, (nextState) => {
       this._persist(nextState);
-      this._scheduleCloudPush(nextState);
+      this._scheduleCloudPush(nextState, { explicitMutation: true });
       this._emit();
     });
     if (migratedFromLegacy) {
@@ -145,7 +145,7 @@ class AppStore {
     }
   }
 
-  _scheduleCloudPush(state, { allowEmptyOverwrite = false, force = false } = {}) {
+  _scheduleCloudPush(state, { allowEmptyOverwrite = false, force = false, explicitMutation = false } = {}) {
     if (!supabaseAdapter.isSupabaseMode()) return;
     if (this.authSession && this.authSession.mode !== 'supabase' && supabaseAdapter.getStoredSession()?.accessToken) {
       this.authSession = { ...this.authSession, mode: 'supabase' };
@@ -158,6 +158,7 @@ class AppStore {
       this._queuedPushOpts = {
         allowEmptyOverwrite: this._queuedPushOpts.allowEmptyOverwrite || allowEmptyOverwrite,
         force: this._queuedPushOpts.force || force,
+        explicitMutation: this._queuedPushOpts.explicitMutation || explicitMutation,
       };
       return;
     }
@@ -166,13 +167,14 @@ class AppStore {
       this._queuedPushOpts = {
         allowEmptyOverwrite: this._queuedPushOpts.allowEmptyOverwrite || allowEmptyOverwrite,
         force: this._queuedPushOpts.force || force,
+        explicitMutation: this._queuedPushOpts.explicitMutation || explicitMutation,
       };
       return;
     }
     if (this._syncTimer) clearTimeout(this._syncTimer);
     this._syncTimer = setTimeout(() => {
       this._syncTimer = null;
-      this.pushToCloud(this.engine.state, { silent: true, allowEmptyOverwrite, force });
+      this.pushToCloud(this.engine.state, { silent: true, allowEmptyOverwrite, force, explicitMutation });
     }, 450);
   }
 
@@ -230,13 +232,14 @@ class AppStore {
     }
   }
 
-  async pushToCloud(state = null, { silent = false, allowEmptyOverwrite = false, force = false } = {}) {
+  async pushToCloud(state = null, { silent = false, allowEmptyOverwrite = false, force = false, explicitMutation = false } = {}) {
     if (!supabaseAdapter.isSupabaseMode()) return false;
     if (this._pushInFlight) {
       this._pushQueued = true;
       this._queuedPushOpts = {
         allowEmptyOverwrite: this._queuedPushOpts.allowEmptyOverwrite || allowEmptyOverwrite,
         force: this._queuedPushOpts.force || force,
+        explicitMutation: this._queuedPushOpts.explicitMutation || explicitMutation,
       };
       return true;
     }
@@ -247,7 +250,7 @@ class AppStore {
         const remote = await supabaseAdapter.pullCloudState();
         const remoteCount = remote?.exists ? supabaseAdapter.countOperationalRecords(remote.state) : 0;
         const localCount = supabaseAdapter.countOperationalRecords(state || this.engine.state);
-        if (remote?.exists && remoteCount > 0 && localCount === 0) {
+        if (remote?.exists && remoteCount > 0 && localCount === 0 && !explicitMutation) {
           await this.pullFromCloud({ silent: false });
           return false;
         }
@@ -267,6 +270,7 @@ class AppStore {
         expectedRevision: this._lastSyncedRevision,
         allowEmptyOverwrite,
         force,
+        explicitMutation,
       });
       if (result && result.conflict) {
         // Protected by Anti-Empty or Anti-Stale Lock: pull the real cloud state instead of overwriting it!
@@ -310,7 +314,7 @@ class AppStore {
       if (this._pushQueued) {
         const nextOpts = { ...this._queuedPushOpts };
         this._pushQueued = false;
-        this._queuedPushOpts = { allowEmptyOverwrite: false, force: false };
+        this._queuedPushOpts = { allowEmptyOverwrite: false, force: false, explicitMutation: false };
         setTimeout(() => {
           this.pushToCloud(this.engine.state, { silent: true, ...nextOpts });
         }, 120);
