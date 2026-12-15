@@ -5,6 +5,7 @@
 // - SUPABASE_SECRET_KEY (keep as encrypted Secret!)
 
 import { handleApprovalApi, verifyMaster } from './approvalHandler.js';
+import { handleBackupSyncApi } from './backupHandler.js';
 
 function jsonResponse(data, status = 200) {
   return new Response(JSON.stringify(data), {
@@ -41,6 +42,31 @@ async function handleApi(request, env, urlPath) {
       { error: 'SUPABASE_URL atau SUPABASE_SECRET_KEY belum dikonfigurasi di Cloudflare Worker Secrets.' },
       503
     );
+  }
+
+  // Handle Protected Cloud Sync & Rolling Backup Snapshot routes
+  if (
+    urlPath === '/api/supabase/sync-push' ||
+    urlPath === '/api/supabase/backups' ||
+    urlPath.startsWith('/api/supabase/backups/')
+  ) {
+    try {
+      const urlObj = new URL(request.url);
+      const body = request.method === 'POST' ? await request.json().catch(() => null) : null;
+      const result = await handleBackupSyncApi({
+        method: request.method,
+        urlPath,
+        authHeader: request.headers.get('Authorization') || '',
+        body,
+        query: urlObj.searchParams,
+        sbUrl,
+        sbPub,
+        sbSecret,
+      });
+      if (result) return jsonResponse(result.data, result.status);
+    } catch (err) {
+      return jsonResponse({ error: err.message }, 500);
+    }
   }
 
   // Handle Master Approval Policy & Account/Password Request routes

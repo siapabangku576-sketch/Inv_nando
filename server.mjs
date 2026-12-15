@@ -4,6 +4,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { handleApprovalApi, verifyMaster } from './cloudflare/approvalHandler.js';
+import { handleBackupSyncApi } from './cloudflare/backupHandler.js';
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const PORT = Number(process.env.PORT || 4173);
@@ -83,6 +84,31 @@ async function handleApi(req, res, urlPath) {
 
   if (!SB_URL || !SB_SECRET) {
     return sendJson(res, 503, { error: 'SUPABASE_URL atau SUPABASE_SECRET_KEY belum dikonfigurasi di .env server.' });
+  }
+
+  // 0A. Protected Cloud Sync & Rolling Backup Snapshot routes
+  if (
+    urlPath === '/api/supabase/sync-push' ||
+    urlPath === '/api/supabase/backups' ||
+    urlPath.startsWith('/api/supabase/backups/')
+  ) {
+    try {
+      const urlObj = new URL(req.url || '/', `http://127.0.0.1:${PORT}`);
+      const body = req.method === 'POST' ? await readBody(req) : null;
+      const result = await handleBackupSyncApi({
+        method: req.method,
+        urlPath,
+        authHeader: req.headers.authorization || '',
+        body,
+        query: urlObj.searchParams,
+        sbUrl: SB_URL,
+        sbPub: SB_PUB,
+        sbSecret: SB_SECRET,
+      });
+      if (result) return sendJson(res, result.status, result.data);
+    } catch (err) {
+      return sendJson(res, 500, { error: err.message });
+    }
   }
 
   // 0. Master Approval Policy & Account/Password Request routes

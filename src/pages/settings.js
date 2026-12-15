@@ -2039,24 +2039,97 @@ function renderUsersTab(container, engine) {
 }
 
 /* =========================================================================
-   9. BACKUP, AUDIT LOG & SUPABASE
+   9. BACKUP CLOUD OTOMATIS, PROTEKSI DB, AUDIT LOG & SUPABASE
    ========================================================================= */
+const SNAP_KIND_BADGE = {
+  DAILY: '<span class="badge badge-info">Otomatis Harian</span>',
+  AUTO: '<span class="badge badge-neutral">Otomatis Rolling</span>',
+  MANUAL: '<span class="badge badge-primary">Backup Manual</span>',
+  PRE_RESTORE: '<span class="badge badge-warning">Sebelum Restore</span>',
+  PRE_RESET: '<span class="badge badge-danger">Sebelum Reset</span>',
+};
+
 function renderBackupAuditTab(container, engine) {
   const isCloudConnected = supabaseAdapter.isSupabaseMode();
+  if (isCloudConnected && !appStore.cloudBackups.attempted && !appStore.cloudBackups.loading) {
+    appStore.refreshCloudBackups({ silent: false });
+  }
+
+  const snaps = appStore.cloudBackups.snapshots || [];
+  const revNum = Number(engine.state.syncRevision || appStore.cloudBackups.current?.syncRevision || 0);
+
+  const renderSnapRows = () => {
+    if (appStore.cloudBackups.loading && !appStore.cloudBackups.loaded) {
+      return '<tr><td colspan="4" style="text-align:center;color:var(--muted);padding:20px;">Memuat riwayat backup otomatis dari Supabase...</td></tr>';
+    }
+    if (appStore.cloudBackups.error) {
+      return `<tr><td colspan="4" style="text-align:center;color:var(--danger);padding:18px;">${escapeHTML(appStore.cloudBackups.error)}</td></tr>`;
+    }
+    if (snaps.length === 0) {
+      return '<tr><td colspan="4" style="text-align:center;color:var(--muted);padding:20px;">Belum ada snapshot cloud. Klik <strong>Buat Backup Cloud Sekarang</strong> atau sistem akan membuat backup otomatis saat ada transaksi baru.</td></tr>';
+    }
+    return snaps
+      .map((s) => {
+        const sum = s.summary || {};
+        return `<tr>
+          <td style="white-space:nowrap;font-size:12px;">
+            <strong>${s.createdAt ? escapeHTML(formatDateTimeID(s.createdAt)) : '-'}</strong>
+            ${s.createdBy ? `<div style="font-size:11px;color:var(--muted);">Oleh: ${escapeHTML(s.createdBy)}</div>` : ''}
+          </td>
+          <td>
+            <div style="display:flex;align-items:center;gap:6px;flex-wrap:wrap;margin-bottom:3px;">
+              ${SNAP_KIND_BADGE[s.kind] || '<span class="badge badge-neutral">Snapshot</span>'}
+              ${s.syncRevision ? `<span class="mono" style="font-size:11px;color:var(--muted);">Rev #${s.syncRevision}</span>` : ''}
+            </div>
+            <div style="font-weight:600;font-size:12.5px;">${escapeHTML(s.label || s.key)}</div>
+          </td>
+          <td style="font-size:12px;color:var(--ink-soft);">
+            <div><strong>${sum.units || 0}</strong> Unit · <strong>${sum.sales || 0}</strong> Penjualan · <strong>${sum.reseller || 0}</strong> Reseller</div>
+            <div style="font-size:11.5px;color:var(--muted);">${sum.so || 0} SO · ${sum.expenses || 0} Pengeluaran · ${sum.journals || 0} Jurnal</div>
+          </td>
+          <td class="col-actions">
+            <div class="action-group">
+              <button type="button" class="act-btn act-neutral" data-snap-dl="${escapeHTML(s.key)}" title="Unduh Backup JSON">${icon('download', 13)} JSON</button>
+              <button type="button" class="btn btn-primary btn-sm" style="padding:4px 10px;font-size:12px;" data-snap-restore="${escapeHTML(s.key)}" title="Pulihkan database ke snapshot ini">${icon('undo', 13)} Pulihkan</button>
+              <button type="button" class="act-btn act-icon act-danger" data-snap-del="${escapeHTML(s.key)}" title="Hapus Snapshot">${icon('trash', 13)}</button>
+            </div>
+          </td>
+        </tr>`;
+      })
+      .join('');
+  };
+
   container.innerHTML = `
+    <div class="card" style="margin-bottom:16px;border-color:#86EFAC;background:#F0FDF4;">
+      <div class="card-body" style="display:flex;align-items:center;justify-content:space-between;gap:14px;flex-wrap:wrap;">
+        <div style="display:flex;align-items:flex-start;gap:12px;">
+          <div style="color:#15803D;margin-top:2px;">${icon('shield', 20)}</div>
+          <div>
+            <div style="font-weight:700;font-size:14px;color:#14532D;">Proteksi Database Anti-Hilang &amp; Backup Otomatis Aktif</div>
+            <div style="font-size:12.5px;color:#166534;line-height:1.5;margin-top:2px;">
+              <strong>1) Anti-Timpa Kosong:</strong> Browser kosong/baru tidak bisa menimpa DB cloud.
+              <strong>2) Anti-Tab Lama (Revisi #${revNum}):</strong> Tab lama otomatis menarik data terbaru jika ada input dari perangkat lain.
+              <strong>3) Auto-Backup Harian &amp; Rolling:</strong> Hingga 14 backup harian + 10 snapshot terakhir tersimpan otomatis di Supabase.
+            </div>
+          </div>
+        </div>
+        <span class="badge badge-success">Aman &amp; Terlindungi</span>
+      </div>
+    </div>
+
     <div class="grid-2" style="margin-bottom:16px;">
       <div class="card">
         <div class="card-header">
           <div>
-            <div class="card-title">Backup &amp; Reset Data</div>
-            <div class="card-desc">Ekspor/impor JSON memverifikasi keseimbangan neraca sebelum memulihkan data.</div>
+            <div class="card-title">Backup Lokal (File JSON) &amp; Reset</div>
+            <div class="card-desc">Unduh file cadangan ke komputer/HP atau pulihkan dari file JSON (otomatis backup dulu sebelum restore).</div>
           </div>
         </div>
         <div class="card-body" style="display:flex;flex-direction:column;gap:12px;">
           <div style="display:flex;gap:8px;flex-wrap:wrap;">
-            <button type="button" class="btn btn-primary btn-sm" id="btn-export-json">${icon('download', 14)} Ekspor Backup JSON</button>
+            <button type="button" class="btn btn-primary btn-sm" id="btn-export-json">${icon('download', 14)} Unduh Backup JSON</button>
             <label class="btn btn-secondary btn-sm" style="cursor:pointer;">
-              ${icon('upload', 14)} Impor JSON
+              ${icon('upload', 14)} Pulihkan dari File JSON
               <input type="file" id="input-import-json" accept="application/json" style="display:none;" />
             </label>
           </div>
@@ -2071,8 +2144,8 @@ function renderBackupAuditTab(container, engine) {
       <div class="card">
         <div class="card-header">
           <div>
-            <div class="card-title">Sinkronisasi Cloud &amp; Database</div>
-            <div class="card-desc">Aplikasi berjalan online otomatis dan menyinkronkan data ke cloud secara berkala.</div>
+            <div class="card-title">Sinkronisasi Cloud Supabase</div>
+            <div class="card-desc">Data tersinkron otomatis ke Supabase dengan kunci revisi &amp; cadangan otomatis.</div>
           </div>
           <span class="badge ${isCloudConnected ? 'badge-success' : 'badge-neutral'}">${isCloudConnected ? 'Online Aktif' : 'Siap Online'}</span>
         </div>
@@ -2080,16 +2153,43 @@ function renderBackupAuditTab(container, engine) {
           <div style="font-size:12.5px;color:var(--muted);">
             ${
               appStore.lastCloudSyncAt
-                ? `Sinkronisasi terakhir: <strong>${formatDateTimeID(appStore.lastCloudSyncAt)}</strong>`
-                : 'Klik <strong>Sinkronkan Sekarang</strong> untuk memastikan seluruh data &amp; pengaturan tersimpan ke server.'
+                ? `Sinkronisasi terakhir: <strong>${formatDateTimeID(appStore.lastCloudSyncAt)}</strong> · Revisi <strong>#${revNum}</strong>`
+                : 'Klik <strong>Tarik Data Cloud</strong> atau <strong>Simpan ke Cloud</strong> untuk sinkronisasi manual.'
             }
           </div>
           <div style="display:flex;gap:8px;flex-wrap:wrap;">
-            <button type="button" class="btn btn-primary btn-sm" id="btn-sync-sb">${icon('repeat', 13)} Sinkronkan Sekarang</button>
-            <button type="button" class="btn btn-secondary btn-sm" id="btn-test-sb">Uji Koneksi Server</button>
+            <button type="button" class="btn btn-primary btn-sm" id="btn-pull-sb">${icon('download', 13)} Tarik Data Terbaru</button>
+            <button type="button" class="btn btn-secondary btn-sm" id="btn-sync-sb">${icon('repeat', 13)} Simpan ke Cloud</button>
+            <button type="button" class="btn btn-secondary btn-sm" id="btn-test-sb">Uji Koneksi</button>
             <button type="button" class="btn btn-secondary btn-sm" id="btn-copy-sb-sql">${icon('copy', 13)} Salin SQL Schema</button>
           </div>
         </div>
+      </div>
+    </div>
+
+    <div class="card" style="margin-bottom:16px;">
+      <div class="card-header">
+        <div>
+          <div class="card-title">Riwayat Backup Cloud Otomatis &amp; Manual (${snaps.length})</div>
+          <div class="card-desc">Cadangan otomatis harian (14 hari), cadangan otomatis sebelum perubahan (10 terakhir), &amp; backup manual Master di Supabase.</div>
+        </div>
+        <div style="display:flex;gap:8px;flex-wrap:wrap;">
+          <button type="button" class="btn btn-primary btn-sm" id="btn-create-cloud-backup">${icon('plus', 14)} Buat Backup Cloud Sekarang</button>
+          <button type="button" class="btn btn-secondary btn-sm" id="btn-refresh-cloud-backups">${icon('repeat', 14)} Segarkan</button>
+        </div>
+      </div>
+      <div class="table-wrap">
+        <table>
+          <thead>
+            <tr>
+              <th>Waktu Backup (WIB)</th>
+              <th>Jenis &amp; Label</th>
+              <th>Ringkasan Isi Data</th>
+              <th class="col-actions">Aksi</th>
+            </tr>
+          </thead>
+          <tbody>${renderSnapRows()}</tbody>
+        </table>
       </div>
     </div>
 
@@ -2122,6 +2222,107 @@ function renderBackupAuditTab(container, engine) {
     </div>
   `;
 
+  container.querySelector('#btn-create-cloud-backup')?.addEventListener('click', () => {
+    openModal({
+      title: 'Buat Backup Cloud ke Supabase Sekarang',
+      size: 'sm',
+      bodyHTML: `
+        <form id="create-cloud-backup-form" class="form-grid">
+          <div class="form-field full">
+            <label>Nama / Catatan Backup</label>
+            <input class="input" name="label" placeholder="Contoh: Backup Tutup Buku / Sebelum Edit Stok" value="Backup Manual (${todayWIB()})" required />
+            <span class="field-hint">Snapshot tersimpan permanen di cloud Supabase dan bisa diunduh atau dipulihkan 1-klik kapan saja.</span>
+          </div>
+        </form>
+      `,
+      footerHTML: `
+        <button type="button" class="btn btn-secondary" data-modal-close>Batal</button>
+        <button type="submit" form="create-cloud-backup-form" class="btn btn-primary" id="btn-confirm-cloud-backup">${icon('checkCircle', 14)} Simpan Backup Cloud</button>
+      `,
+      onMount: (panel) => {
+        panel.querySelector('#create-cloud-backup-form')?.addEventListener('submit', async (ev) => {
+          ev.preventDefault();
+          const fd = new FormData(ev.target);
+          const btn = panel.querySelector('#btn-confirm-cloud-backup');
+          if (btn) btn.disabled = true;
+          try {
+            const res = await appStore.createCloudBackup(String(fd.get('label') || '').trim());
+            closeModal();
+            showToast(res?.message || 'Backup cloud berhasil disimpan di Supabase!');
+          } catch (err) {
+            showToast(err.message, 'error');
+            if (btn) btn.disabled = false;
+          }
+        });
+      },
+    });
+  });
+
+  container.querySelector('#btn-refresh-cloud-backups')?.addEventListener('click', async (e) => {
+    e.currentTarget.disabled = true;
+    await appStore.refreshCloudBackups({ silent: false, force: true });
+    if (appStore.cloudBackups.error) showToast(appStore.cloudBackups.error, 'error');
+    else showToast('Daftar backup cloud diperbarui');
+  });
+
+  container.querySelectorAll('[data-snap-dl]').forEach((btn) => {
+    btn.addEventListener('click', async () => {
+      const key = btn.dataset.snapDl;
+      btn.disabled = true;
+      try {
+        const res = await appStore.downloadCloudBackup(key);
+        const filename = `istock-${key.replace(/^__snap_/, '')}.json`;
+        downloadTextFile(filename, JSON.stringify(res.backupPayload, null, 2), 'application/json');
+        showToast(`File backup ${filename} berhasil diunduh`);
+      } catch (err) {
+        showToast(err.message, 'error');
+      } finally {
+        btn.disabled = false;
+      }
+    });
+  });
+
+  container.querySelectorAll('[data-snap-restore]').forEach((btn) => {
+    btn.addEventListener('click', () => {
+      const key = btn.dataset.snapRestore;
+      const snap = snaps.find((x) => x.key === key);
+      openConfirmDialog({
+        title: `Pulihkan Database dari Backup?`,
+        message: `Database aktif akan dikembalikan ke "${snap?.label || key}" (${snap?.createdAt ? formatDateTimeID(snap.createdAt) : ''}). Kondisi database saat ini akan otomatis dicadangkan terlebih dahulu sebelum dipulihkan.`,
+        confirmLabel: 'Ya, Pulihkan Sekarang',
+        onConfirm: async () => {
+          try {
+            const res = await appStore.restoreCloudBackup(key);
+            showToast(res?.message || 'Database berhasil dipulihkan dari snapshot cloud!');
+          } catch (err) {
+            showToast(err.message, 'error');
+          }
+        },
+      });
+    });
+  });
+
+  container.querySelectorAll('[data-snap-del]').forEach((btn) => {
+    btn.addEventListener('click', () => {
+      const key = btn.dataset.snapDel;
+      const snap = snaps.find((x) => x.key === key);
+      openConfirmDialog({
+        title: 'Hapus Snapshot Backup?',
+        message: `Snapshot "${snap?.label || key}" akan dihapus dari riwayat backup cloud (tidak memengaruhi database utama).`,
+        confirmLabel: 'Ya, Hapus',
+        danger: true,
+        onConfirm: async () => {
+          try {
+            await appStore.deleteCloudBackup(key);
+            showToast('Snapshot backup dihapus');
+          } catch (err) {
+            showToast(err.message, 'error');
+          }
+        },
+      });
+    });
+  });
+
   container.querySelector('#btn-export-json')?.addEventListener('click', () => {
     downloadTextFile(`istock-backup-${todayWIB()}.json`, engine.exportBackupJSON(), 'application/json');
     showToast('Backup JSON berhasil diunduh');
@@ -2134,12 +2335,12 @@ function renderBackupAuditTab(container, engine) {
     reader.onload = () => {
       openConfirmDialog({
         title: 'Pulihkan Backup JSON?',
-        message: 'Seluruh data saat ini akan diganti dengan isi file backup. Neraca akan diverifikasi otomatis sebelum diterapkan.',
+        message: 'Database saat ini akan otomatis dicadangkan ke cloud terlebih dahulu, lalu seluruh data diganti dengan isi file backup dan langsung disinkronkan ke Supabase (neraca diverifikasi otomatis).',
         confirmLabel: 'Ya, Pulihkan',
-        onConfirm: () => {
+        onConfirm: async () => {
           try {
-            engine.importBackupJSON(String(reader.result));
-            showToast('Backup berhasil dipulihkan dan terverifikasi seimbang');
+            await appStore.importBackupAndSync(String(reader.result));
+            showToast('Backup berhasil dipulihkan, terverifikasi seimbang & tersinkron ke cloud!');
           } catch (err) {
             showToast(err.message, 'error');
           }
@@ -2152,12 +2353,12 @@ function renderBackupAuditTab(container, engine) {
   container.querySelector('#btn-clear-keep-settings')?.addEventListener('click', () => {
     openConfirmDialog({
       title: 'Kosongkan Semua Data Kecuali Pengaturan?',
-      message: 'Seluruh data stok IMEI, penjualan, barter, reseller, pencairan dana, pengeluaran, mutasi, stock opname, jurnal & audit log akan dikosongkan. Semua Pengaturan (identitas bisnis, cabang, model, warna, asal unit, kapasitas, dropdown PJ/Tipper/Supplier, platform, metode bayar, rekening, kategori & akun pengguna) tetap aman.',
+      message: 'Sebelum dikosongkan, sistem otomatis membuat snapshot cadangan di cloud! Seluruh data stok IMEI, penjualan, barter, reseller, pencairan dana, pengeluaran, mutasi, stock opname, jurnal & audit log akan dikosongkan. Semua Pengaturan tetap aman.',
       confirmLabel: 'Ya, Kosongkan Data',
       danger: true,
       onConfirm: () => {
         appStore.clearDatabaseKeepSettings({ preserveOpeningFinance: false });
-        showToast('Seluruh database transaksi dikosongkan. Pengaturan tetap tersimpan.');
+        showToast('Database transaksi dikosongkan (cadangan sebelum reset tersimpan otomatis di Cloud Backup).');
       },
     });
   });
@@ -2165,7 +2366,7 @@ function renderBackupAuditTab(container, engine) {
   container.querySelector('#btn-reset-clean')?.addEventListener('click', () => {
     openConfirmDialog({
       title: 'Reset ke Bisnis Kosong?',
-      message: 'Semua data akan dikosongkan agar Anda bisa mengisi cabang, rekening, dan transaksi dari awal.',
+      message: 'Semua data akan dikosongkan (cadangan sebelum reset otomatis tersimpan di Cloud Backup).',
       confirmLabel: 'Reset Bersih',
       danger: true,
       onConfirm: () => {
@@ -2173,6 +2374,16 @@ function renderBackupAuditTab(container, engine) {
         showToast('Sistem direset ke data bisnis kosong');
       },
     });
+  });
+
+  container.querySelector('#btn-pull-sb')?.addEventListener('click', async () => {
+    try {
+      const ok = await appStore.pullFromCloud({ silent: false });
+      if (ok) showToast('Data terbaru berhasil ditarik dari cloud Supabase!');
+      else showToast('Belum ada data di cloud Supabase.', 'warning');
+    } catch (err) {
+      showToast(err.message, 'error');
+    }
   });
 
   container.querySelector('#btn-test-sb')?.addEventListener('click', async () => {
@@ -2199,8 +2410,12 @@ function renderBackupAuditTab(container, engine) {
   container.querySelector('#btn-sync-sb')?.addEventListener('click', async () => {
     try {
       const ok = await appStore.pushToCloud(engine.state, { silent: false });
-      if (ok) showToast('Data berhasil disinkronkan ke server cloud!');
-      else showToast('Tabel sinkronisasi cloud belum siap. Klik "Salin SQL Schema" lalu jalankan di SQL Editor.', 'warning');
+      if (ok) {
+        await appStore.refreshCloudBackups({ silent: true, force: true });
+        showToast('Data berhasil disinkronkan ke server cloud!');
+      } else {
+        showToast('Sinkronisasi dilindungi: data cloud terbaru sudah ditarik ke layar Anda.', 'warning');
+      }
     } catch (err) {
       showToast(err.message, 'error');
     }

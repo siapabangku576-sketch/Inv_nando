@@ -390,38 +390,84 @@ export class SupabaseAdapter {
     }
   }
 
-  async pushCloudState(state, accessToken = null, { allowEmptyOverwrite = false } = {}) {
+  async pushCloudState(state, accessToken = null, { expectedRevision = null, allowEmptyOverwrite = false, force = false } = {}) {
     const session = this.getStoredSession();
     const token = accessToken || session?.accessToken;
     if (!token || !state) return false;
+
+    // 1. Prefer Protected Server Sync Bridge (/api/supabase/sync-push):
+    //    Enforces Anti-Empty Lock, Anti-Stale Revision Lock, and Automatic Daily + Rolling Cloud Snapshots!
+    if (typeof window !== 'undefined' && typeof fetch === 'function') {
+      try {
+        const doBridgePush = async (retried = false) => {
+          const res = await fetch('/api/supabase/sync-push', {
+            method: 'POST',
+            headers: this._bridgeHeaders(),
+            body: JSON.stringify({
+              state,
+              expectedRevision,
+              allowEmptyOverwrite,
+              force,
+            }),
+          });
+          if (res.status === 401 && !retried) {
+            const refreshed = await this.refreshSession();
+            if (refreshed?.accessToken) return doBridgePush(true);
+          }
+          const json = await res.json().catch(() => ({}));
+          if (res.status === 409) {
+            return {
+              ok: false,
+              conflict: true,
+              code: json.code || 'STALE_REVISION',
+              error: json.error || 'Konflik sinkronisasi cloud.',
+              remoteState: json.remoteState || null,
+              remoteRevision: json.remoteRevision || 0,
+              remoteUpdatedAt: json.remoteUpdatedAt || null,
+            };
+          }
+          if (res.ok) {
+            return {
+              ok: true,
+              syncRevision: json.syncRevision || state.syncRevision || 1,
+              updatedAt: json.updatedAt || new Date().toISOString(),
+            };
+          }
+          // If bridge route doesn't exist (404 on static GitHub Pages), fall back to direct REST below
+          if (res.status === 404 || res.status === 503) return null;
+          throw new Error(json.error || `Gagal sinkronisasi ke cloud (HTTP ${res.status})`);
+        };
+
+        const bridgeOut = await doBridgePush(false);
+        if (bridgeOut !== null) return bridgeOut;
+      } catch (err) {
+        if (err && /Gagal sinkronisasi|Konflik/i.test(err.message)) throw err;
+        // fallback to direct REST on static hosts
+      }
+    }
+
+    // 2. Fallback direct PostgREST sync (still enforces Anti-Empty guard!)
     try {
-      // Safety guard: never allow an empty/stale local state to wipe a non-empty cloud database
       const localCount = this.countOperationalRecords(state);
       const remote = await this.pullCloudState(token).catch(() => null);
       if (remote?.exists && remote.state) {
         const remoteCount = this.countOperationalRecords(remote.state);
         if (remoteCount > 0 && localCount === 0 && !allowEmptyOverwrite) {
           console.warn('[iStock] Blocked accidental empty overwrite of non-empty cloud database.');
-          return 'blocked_empty_overwrite';
-        }
-        // Automatically preserve a rolling safety snapshot of previous non-empty state in Supabase
-        if (remoteCount > 0) {
-          this._request('/rest/v1/istock_cloud_state?on_conflict=workspace_key', {
-            method: 'POST',
-            token,
-            extraHeaders: { Prefer: 'resolution=merge-duplicates,return=minimal' },
-            body: {
-              workspace_key: 'backup_prev',
-              business_name: remote.state.business?.name || 'iStock Backup',
-              schema_version: remote.state.schemaVersion || 4,
-              state_json: remote.state,
-              updated_by: session?.user?.id || null,
-              updated_at: remote.updatedAt || new Date().toISOString(),
-            },
-          }).catch(() => {});
+          return {
+            ok: false,
+            conflict: true,
+            code: 'BLOCKED_EMPTY_OVERWRITE',
+            remoteState: remote.state,
+            remoteRevision: Number(remote.state.syncRevision || 0),
+            remoteUpdatedAt: remote.updatedAt,
+          };
         }
       }
 
+      const nextRev = Math.max(Number(remote?.state?.syncRevision || 0), Number(state.syncRevision || 0)) + 1;
+      state.syncRevision = nextRev;
+      const now = new Date().toISOString();
       await this._request('/rest/v1/istock_cloud_state?on_conflict=workspace_key', {
         method: 'POST',
         token,
@@ -432,10 +478,10 @@ export class SupabaseAdapter {
           schema_version: state.schemaVersion || 4,
           state_json: state,
           updated_by: session?.user?.id || null,
-          updated_at: new Date().toISOString(),
+          updated_at: now,
         },
       });
-      return true;
+      return { ok: true, syncRevision: nextRev, updatedAt: now };
     } catch (err) {
       if (err.status === 404 || err.code === 'PGRST205') return false;
       throw err;
@@ -528,6 +574,35 @@ export class SupabaseAdapter {
     return this._bridgeRequest('/api/supabase/approvals/review', {
       method: 'POST',
       body: { id, action, displayName, role, storeIds, reviewNote },
+    });
+  }
+
+  async fetchCloudBackups() {
+    return this._bridgeRequest('/api/supabase/backups');
+  }
+
+  async createCloudBackup({ label = '', state = null } = {}) {
+    return this._bridgeRequest('/api/supabase/backups/create', {
+      method: 'POST',
+      body: { label, state },
+    });
+  }
+
+  async downloadCloudBackup(key) {
+    return this._bridgeRequest(`/api/supabase/backups/download?key=${encodeURIComponent(key)}`);
+  }
+
+  async restoreCloudBackup(key) {
+    return this._bridgeRequest('/api/supabase/backups/restore', {
+      method: 'POST',
+      body: { key },
+    });
+  }
+
+  async deleteCloudBackup(key) {
+    return this._bridgeRequest('/api/supabase/backups/delete', {
+      method: 'POST',
+      body: { key },
     });
   }
 

@@ -54,7 +54,7 @@ async function findAuthUserByEmail(sbUrl, sbSecret, email) {
   return users.find((u) => String(u.email || '').toLowerCase() === clean) || null;
 }
 
-async function verifyCaller(authHeader, sbUrl, sbPub, sbSecret) {
+export async function verifyCaller(authHeader, sbUrl, sbPub, sbSecret) {
   const raw = String(authHeader || '').trim();
   const match = raw.match(/^Bearer\s+(.+)$/i);
   if (!match) return { ok: false, status: 401, error: 'Sesi login Master diperlukan.' };

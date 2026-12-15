@@ -19,12 +19,30 @@ class AppStore {
     this.listeners = new Set();
     this.engine = null;
     this._cloudHydrated = false;
+    this._lastSyncedRevision = null;
+    this.cloudBackups = {
+      current: null,
+      snapshots: [],
+      loaded: false,
+      attempted: false,
+      loading: false,
+      error: '',
+    };
     this.authSession = null;
     this.lastAutoSettledCount = 0;
     this.cloudSyncStatus = 'idle'; // 'idle' | 'syncing' | 'synced' | 'schema_missing' | 'error'
     this.lastCloudSyncAt = null;
     this._syncTimer = null;
     this._cloudHydrated = false;
+    this._lastSyncedRevision = null;
+    this.cloudBackups = {
+      current: null,
+      snapshots: [],
+      loaded: false,
+      attempted: false,
+      loading: false,
+      error: '',
+    };
     this.approvalPolicy = {
       registrationEnabled: true,
       requirePasswordApproval: true,
@@ -82,8 +100,9 @@ class AppStore {
       this._emit();
     });
     if (migratedFromLegacy) {
-      // One-time clean reset to schemaVersion 4: empty all operational data while preserving all Settings
-      this.engine.clearDatabaseKeepSettings({ preserveOpeningFinance: !this.engine.state.isDemo });
+      // Non-destructive upgrade to schemaVersion 4 (NEVER auto-wipe existing data!)
+      this.engine.state.schemaVersion = 4;
+      this.engine.normalizeState();
       this._persist(this.engine.state);
     }
     this.lastAutoSettledCount = this.engine.processAutoSettlements(todayWIB()).length;
@@ -103,6 +122,15 @@ class AppStore {
         }
       } else {
         this._cloudHydrated = false;
+    this._lastSyncedRevision = null;
+    this.cloudBackups = {
+      current: null,
+      snapshots: [],
+      loaded: false,
+      attempted: false,
+      loading: false,
+      error: '',
+    };
     this.authSession = null;
         this._saveAuthSession(null);
       }
@@ -136,12 +164,12 @@ class AppStore {
     }
   }
 
-  _scheduleCloudPush(state, { allowEmptyOverwrite = false } = {}) {
+  _scheduleCloudPush(state, { allowEmptyOverwrite = false, force = false } = {}) {
     if (!supabaseAdapter.isSupabaseMode() || this.authSession?.mode !== 'supabase') return;
-    if (!this._cloudHydrated && !allowEmptyOverwrite) return;
+    if (!this._cloudHydrated && !allowEmptyOverwrite && !force) return;
     if (this._syncTimer) clearTimeout(this._syncTimer);
     this._syncTimer = setTimeout(() => {
-      this.pushToCloud(state, { silent: true, allowEmptyOverwrite });
+      this.pushToCloud(state, { silent: true, allowEmptyOverwrite, force });
     }, 800);
   }
 
@@ -152,17 +180,12 @@ class AppStore {
       const cloud = await supabaseAdapter.pullCloudState();
       if (cloud?.exists && cloud.state && cloud.state.business && Array.isArray(cloud.state.journalEntries)) {
         const activeUid = this.authSession?.userId || this.engine.state.currentUserId;
-        const missingNewFields =
-          !Array.isArray(cloud.state.unitOrigins) ||
-          cloud.state.unitOrigins.length === 0 ||
-          !Array.isArray(cloud.state.storageOptions) ||
-          cloud.state.storageOptions.length === 0;
         this.engine.state = cloud.state;
-        this.engine.normalizeState();
-        const needsCleanMigration = (this.engine.state.schemaVersion || 1) < 4;
-        if (needsCleanMigration) {
-          this.engine.clearDatabaseKeepSettings({ preserveOpeningFinance: !this.engine.state.isDemo });
+        if ((this.engine.state.schemaVersion || 1) < 4) {
+          this.engine.state.schemaVersion = 4;
         }
+        this.engine.normalizeState();
+        this._lastSyncedRevision = Number(this.engine.state.syncRevision || 0);
         // Ensure active Supabase user exists in restored state WITHOUT triggering premature cloud push
         const sbSession = supabaseAdapter.getStoredSession();
         if (sbSession?.user) {
@@ -177,9 +200,6 @@ class AppStore {
         }
         this._persist(this.engine.state);
         this._cloudHydrated = true;
-        if (needsCleanMigration || missingNewFields) {
-          await supabaseAdapter.pushCloudState(this.engine.state);
-        }
         this.cloudSyncStatus = 'synced';
         this.lastCloudSyncAt = cloud.updatedAt || new Date().toISOString();
         if (!silent) this._emit();
@@ -187,11 +207,16 @@ class AppStore {
       }
       // ONLY seed cloud if PostgREST explicitly confirmed 0 rows (exists === false), never on auth/network null!
       if (cloud && cloud.exists === false) {
-        const pushed = await supabaseAdapter.pushCloudState(this.engine.state, null, { allowEmptyOverwrite: true });
-        this._cloudHydrated = Boolean(pushed);
+        const res = await supabaseAdapter.pushCloudState(this.engine.state, null, { allowEmptyOverwrite: true });
+        const pushed = Boolean(res && res.ok !== false);
+        if (res?.syncRevision) {
+          this.engine.state.syncRevision = res.syncRevision;
+          this._lastSyncedRevision = res.syncRevision;
+        }
+        this._cloudHydrated = pushed;
         this.cloudSyncStatus = pushed ? 'synced' : 'schema_missing';
-        if (pushed) this.lastCloudSyncAt = new Date().toISOString();
-        return Boolean(pushed);
+        if (pushed) this.lastCloudSyncAt = res?.updatedAt || new Date().toISOString();
+        return pushed;
       }
       this.cloudSyncStatus = 'schema_missing';
       return false;
@@ -202,25 +227,144 @@ class AppStore {
     }
   }
 
-  async pushToCloud(state = null, { silent = false, allowEmptyOverwrite = false } = {}) {
+  async pushToCloud(state = null, { silent = false, allowEmptyOverwrite = false, force = false } = {}) {
     if (!supabaseAdapter.isSupabaseMode()) return false;
-    if (!this._cloudHydrated && !allowEmptyOverwrite) return false;
+    if (!this._cloudHydrated && !allowEmptyOverwrite && !force) return false;
     try {
       this.cloudSyncStatus = 'syncing';
-      const result = await supabaseAdapter.pushCloudState(state || this.engine.state, null, { allowEmptyOverwrite });
-      if (result === 'blocked_empty_overwrite') {
-        // Recover by pulling the real non-empty cloud state instead of overwriting it!
-        await this.pullFromCloud({ silent: false });
+      const targetState = state || this.engine.state;
+      const result = await supabaseAdapter.pushCloudState(targetState, null, {
+        expectedRevision: this._lastSyncedRevision,
+        allowEmptyOverwrite,
+        force,
+      });
+      if (result && result.conflict) {
+        // Protected by Anti-Empty or Anti-Stale Lock: pull the real cloud state instead of overwriting it!
+        if (result.remoteState && result.remoteState.business && Array.isArray(result.remoteState.journalEntries)) {
+          this.engine.state = result.remoteState;
+          this.engine.normalizeState();
+          this._lastSyncedRevision = Number(result.remoteRevision || this.engine.state.syncRevision || 0);
+          const sbSession = supabaseAdapter.getStoredSession();
+          if (sbSession?.user) {
+            const synced = this.engine.syncExternalAuthUser(sbSession.user, { silent: true });
+            this.engine.state.currentUserId = synced.id;
+          }
+          this._persist(this.engine.state);
+          this._cloudHydrated = true;
+          this.cloudSyncStatus = 'synced';
+          this.lastCloudSyncAt = result.remoteUpdatedAt || new Date().toISOString();
+          this._emit();
+        } else {
+          await this.pullFromCloud({ silent: false });
+        }
         return false;
       }
-      this.cloudSyncStatus = result ? 'synced' : 'schema_missing';
-      if (result) this.lastCloudSyncAt = new Date().toISOString();
-      return Boolean(result);
+      if (result && result.ok) {
+        if (result.syncRevision) {
+          this.engine.state.syncRevision = result.syncRevision;
+          this._lastSyncedRevision = result.syncRevision;
+          this._persist(this.engine.state);
+        }
+        this.cloudSyncStatus = 'synced';
+        this.lastCloudSyncAt = result.updatedAt || new Date().toISOString();
+        return true;
+      }
+      this.cloudSyncStatus = 'schema_missing';
+      return false;
     } catch (err) {
       this.cloudSyncStatus = 'error';
       if (!silent) throw err;
       return false;
     }
+  }
+
+  async refreshCloudBackups({ silent = false, force = false } = {}) {
+    const cur = this.engine?.getCurrentUser?.();
+    if (!cur || !this.engine.isMaster(cur)) return this.cloudBackups;
+    if (this.cloudBackups.loading && !force) return this.cloudBackups;
+    this.cloudBackups.loading = true;
+    this.cloudBackups.error = '';
+    try {
+      const res = await supabaseAdapter.fetchCloudBackups();
+      this.cloudBackups = {
+        current: res?.current || null,
+        snapshots: Array.isArray(res?.snapshots) ? res.snapshots : [],
+        loaded: true,
+        attempted: true,
+        loading: false,
+        error: '',
+      };
+      if (!silent) this._emit();
+      return this.cloudBackups;
+    } catch (err) {
+      this.cloudBackups.loading = false;
+      this.cloudBackups.attempted = true;
+      this.cloudBackups.error = err.message || 'Gagal memuat daftar backup cloud.';
+      if (!silent) this._emit();
+      return this.cloudBackups;
+    }
+  }
+
+  async createCloudBackup(label = '') {
+    const res = await supabaseAdapter.createCloudBackup({
+      label,
+      state: this.engine.state,
+    });
+    await this.refreshCloudBackups({ silent: true, force: true });
+    this._emit();
+    return res;
+  }
+
+  async downloadCloudBackup(key) {
+    return supabaseAdapter.downloadCloudBackup(key);
+  }
+
+  async restoreCloudBackup(key) {
+    if (this._syncTimer) {
+      clearTimeout(this._syncTimer);
+      this._syncTimer = null;
+    }
+    const res = await supabaseAdapter.restoreCloudBackup(key);
+    if (res?.restoredState) {
+      this.engine.state = res.restoredState;
+      this.engine.normalizeState();
+      this._lastSyncedRevision = Number(res.syncRevision || this.engine.state.syncRevision || 0);
+      const sbSession = supabaseAdapter.getStoredSession();
+      if (sbSession?.user) {
+        const synced = this.engine.syncExternalAuthUser(sbSession.user, { silent: true });
+        this.engine.state.currentUserId = synced.id;
+      }
+      this._persist(this.engine.state);
+      this._cloudHydrated = true;
+      this.cloudSyncStatus = 'synced';
+      this.lastCloudSyncAt = res.updatedAt || new Date().toISOString();
+    }
+    await this.refreshCloudBackups({ silent: true, force: true });
+    this._emit();
+    return res;
+  }
+
+  async deleteCloudBackup(key) {
+    await supabaseAdapter.deleteCloudBackup(key);
+    await this.refreshCloudBackups({ silent: true, force: true });
+    this._emit();
+  }
+
+  async importBackupAndSync(jsonString) {
+    // Save safety cloud backup before applying uploaded JSON restore
+    if (supabaseAdapter.isSupabaseMode() && this.authSession?.mode === 'supabase') {
+      await supabaseAdapter
+        .createCloudBackup({ label: `Cadangan Sebelum Restore File JSON`, state: this.engine.state })
+        .catch(() => {});
+    }
+    this.engine.importBackupJSON(jsonString);
+    this._persist(this.engine.state);
+    this._cloudHydrated = true;
+    if (supabaseAdapter.isSupabaseMode() && this.authSession?.mode === 'supabase') {
+      await this.pushToCloud(this.engine.state, { silent: false, force: true, allowEmptyOverwrite: true });
+      await this.refreshCloudBackups({ silent: true, force: true });
+    }
+    this._emit();
   }
 
   async login(email, password, { deferEmit = false } = {}) {
@@ -662,6 +806,15 @@ class AppStore {
       error: '',
     };
     this._cloudHydrated = false;
+    this._lastSyncedRevision = null;
+    this.cloudBackups = {
+      current: null,
+      snapshots: [],
+      loaded: false,
+      attempted: false,
+      loading: false,
+      error: '',
+    };
     this.authSession = null;
     this._saveAuthSession(null);
     this._emit();
