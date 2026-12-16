@@ -24,7 +24,7 @@ function normalizeUrl(raw) {
     .replace(/\/+$/, '');
 }
 
-async function handleApi(request, env, urlPath) {
+async function handleApi(request, env, urlPath, ctx = null) {
   const sbUrl = normalizeUrl(env.SUPABASE_URL);
   const sbPub = String(env.SUPABASE_PUBLISHABLE_KEY || '').trim();
   const sbSecret = String(env.SUPABASE_SECRET_KEY || '').trim();
@@ -47,6 +47,7 @@ async function handleApi(request, env, urlPath) {
   // Handle Protected Cloud Sync & Rolling Backup Snapshot routes
   if (
     urlPath === '/api/supabase/sync-push' ||
+    urlPath === '/api/supabase/sync-pull' ||
     urlPath === '/api/supabase/backups' ||
     urlPath.startsWith('/api/supabase/backups/')
   ) {
@@ -62,6 +63,7 @@ async function handleApi(request, env, urlPath) {
         sbUrl,
         sbPub,
         sbSecret,
+        waitUntil: ctx && typeof ctx.waitUntil === 'function' ? (p) => ctx.waitUntil(p) : null,
       });
       if (result) return jsonResponse(result.data, result.status);
     } catch (err) {
@@ -255,12 +257,12 @@ async function handleApi(request, env, urlPath) {
 }
 
 export default {
-  async fetch(request, env) {
+  async fetch(request, env, ctx) {
     const url = new URL(request.url);
     const urlPath = decodeURIComponent(url.pathname);
 
     if (urlPath === '/api/config' || urlPath.startsWith('/api/supabase/') || urlPath.startsWith('/api/auth/')) {
-      return handleApi(request, env, urlPath);
+      return handleApi(request, env, urlPath, ctx);
     }
 
     // Block dotfiles if ever requested

@@ -767,3 +767,18 @@ setInterval(() => {
     }
   }
 }, 60 * 1000);
+
+// Live multi-device cloud refresh (only when idle & no modal is open so active edits are never interrupted)
+const triggerSafeCloudRefresh = () => {
+  if (!appStore.isAuthenticated()) return;
+  const hasOpenModal = Boolean(document.getElementById('modal-root')?.innerHTML.trim());
+  const hasOpenPopup = Boolean(document.getElementById('crud-popup-root')?.innerHTML.trim());
+  if (hasOpenModal || hasOpenPopup) return;
+  appStore.syncFromCloudIfNewer();
+};
+setInterval(triggerSafeCloudRefresh, 25 * 1000);
+if (typeof document !== 'undefined') {
+  document.addEventListener('visibilitychange', () => {
+    if (document.visibilityState === 'visible') triggerSafeCloudRefresh();
+  });
+}

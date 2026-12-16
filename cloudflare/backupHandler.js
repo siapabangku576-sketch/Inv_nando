@@ -9,6 +9,7 @@
 // 6. 1-Click Cloud Snapshot Download (JSON) & 1-Click Cloud Snapshot Restore (with auto pre-restore backup).
 
 import { verifyCaller, verifyMaster } from './approvalHandler.js';
+import { syncStateToRelationalTables } from './relationalSync.js';
 
 const WORKSPACE_KEY = 'default';
 const SNAP_PREFIX = '__snap_';
@@ -214,7 +215,38 @@ async function pruneOldSnapshots(sbUrl, sbSecret) {
   }
 }
 
-export async function handleBackupSyncApi({ method, urlPath, authHeader = '', body = null, query = null, sbUrl, sbPub, sbSecret }) {
+export async function handleBackupSyncApi({
+  method,
+  urlPath,
+  authHeader = '',
+  body = null,
+  query = null,
+  sbUrl,
+  sbPub,
+  sbSecret,
+  waitUntil = null,
+}) {
+  // 0. Server-Side Cloud Sync Pull (Authenticated users; immune to browser RLS/cache quirks)
+  if (method === 'GET' && urlPath === '/api/supabase/sync-pull') {
+    const auth = await verifyCaller(authHeader, sbUrl, sbPub, sbSecret);
+    if (!auth.ok) return { status: auth.status, data: { error: auth.error } };
+
+    const row = await fetchRow(sbUrl, sbSecret, WORKSPACE_KEY);
+    if (!row || !row.state_json) {
+      return { status: 200, data: { ok: true, exists: false, state: null, updatedAt: null, syncRevision: 0 } };
+    }
+    return {
+      status: 200,
+      data: {
+        ok: true,
+        exists: true,
+        state: row.state_json,
+        updatedAt: row.updated_at,
+        syncRevision: Number(row.state_json?.syncRevision || 0),
+      },
+    };
+  }
+
   // 1. Protected Cloud Sync Push (Authenticated users; enforces Anti-Empty & Anti-Stale locks + Auto-Snapshots)
   if (method === 'POST' && urlPath === '/api/supabase/sync-push') {
     const auth = await verifyCaller(authHeader, sbUrl, sbPub, sbSecret);
@@ -348,6 +380,14 @@ export async function handleBackupSyncApi({ method, urlPath, authHeader = '', bo
           actor: auth.user,
         }).catch(() => {});
       }
+    }
+
+    // Mirror live state to all 22 relational Supabase SQL tables (non-blocking via waitUntil on Workers)
+    const relSyncPromise = syncStateToRelationalTables(sbUrl, sbSecret, incomingState).catch(() => {});
+    if (typeof waitUntil === 'function') {
+      waitUntil(relSyncPromise);
+    } else {
+      await relSyncPromise;
     }
 
     return {
@@ -496,6 +536,13 @@ export async function handleBackupSyncApi({ method, urlPath, authHeader = '', bo
       updatedBy: auth.user.id,
       updatedAt: now,
     });
+
+    const relRestorePromise = syncStateToRelationalTables(sbUrl, sbSecret, restoredData).catch(() => {});
+    if (typeof waitUntil === 'function') {
+      waitUntil(relRestorePromise);
+    } else {
+      await relRestorePromise;
+    }
 
     return {
       status: 200,

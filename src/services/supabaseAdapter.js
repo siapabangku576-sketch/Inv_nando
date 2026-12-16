@@ -370,6 +370,26 @@ export class SupabaseAdapter {
   async pullCloudState(accessToken = null) {
     const token = accessToken || this.getStoredSession()?.accessToken;
     if (!token) return null;
+
+    // 1. Prefer server-side sync-pull bridge (auto-refreshes JWT & immune to browser RLS/header quirks)
+    if (typeof window !== 'undefined' && typeof fetch === 'function') {
+      try {
+        const res = await this._bridgeRequest('/api/supabase/sync-pull');
+        if (res && typeof res.exists === 'boolean') {
+          return {
+            exists: res.exists,
+            state: res.state || null,
+            updatedAt: res.updatedAt || null,
+            syncRevision: Number(res.syncRevision || res.state?.syncRevision || 0),
+          };
+        }
+      } catch (err) {
+        if (err.status !== 404 && err.status !== 503) {
+          // Fall through to direct PostgREST below if bridge fails transiently
+        }
+      }
+    }
+
     try {
       const rows = await this._request(
         `/rest/v1/istock_cloud_state?workspace_key=eq.${WORKSPACE_KEY}&select=state_json,updated_at&limit=1`,
@@ -380,9 +400,10 @@ export class SupabaseAdapter {
           exists: true,
           state: rows[0].state_json,
           updatedAt: rows[0].updated_at,
+          syncRevision: Number(rows[0].state_json?.syncRevision || 0),
         };
       }
-      return { exists: false, state: null, updatedAt: null };
+      return { exists: false, state: null, updatedAt: null, syncRevision: 0 };
     } catch (err) {
       // Table not created yet (404 / PGRST205) -> return null gracefully
       if (err.status === 404 || err.code === 'PGRST205') return null;

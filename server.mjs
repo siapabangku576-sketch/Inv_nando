@@ -89,6 +89,7 @@ async function handleApi(req, res, urlPath) {
   // 0A. Protected Cloud Sync & Rolling Backup Snapshot routes
   if (
     urlPath === '/api/supabase/sync-push' ||
+    urlPath === '/api/supabase/sync-pull' ||
     urlPath === '/api/supabase/backups' ||
     urlPath.startsWith('/api/supabase/backups/')
   ) {

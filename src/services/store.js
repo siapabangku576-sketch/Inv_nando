@@ -232,6 +232,40 @@ class AppStore {
     }
   }
 
+  async syncFromCloudIfNewer() {
+    if (!this.isAuthenticated() || !supabaseAdapter.isSupabaseMode()) return false;
+    if (this._pushInFlight || this._pushQueued || this._syncTimer) return false;
+    try {
+      const cloud = await supabaseAdapter.pullCloudState();
+      if (!cloud?.exists || !cloud.state || !cloud.state.business || !Array.isArray(cloud.state.journalEntries)) {
+        return false;
+      }
+      const remoteRev = Number(cloud.syncRevision || cloud.state.syncRevision || 0);
+      const localRev = Number(this._lastSyncedRevision || this.engine.state.syncRevision || 0);
+      const remoteCount = supabaseAdapter.countOperationalRecords(cloud.state);
+      const localCount = supabaseAdapter.countOperationalRecords(this.engine.state);
+      if (remoteRev > localRev || (remoteCount > 0 && localCount === 0)) {
+        this.engine.state = cloud.state;
+        this.engine.normalizeState();
+        this._lastSyncedRevision = remoteRev;
+        const sbSession = supabaseAdapter.getStoredSession();
+        if (sbSession?.user) {
+          const synced = this.engine.syncExternalAuthUser(sbSession.user, { silent: true });
+          this.engine.state.currentUserId = synced.id;
+        }
+        this._persist(this.engine.state);
+        this._cloudHydrated = true;
+        this.cloudSyncStatus = 'synced';
+        this.lastCloudSyncAt = cloud.updatedAt || new Date().toISOString();
+        this._emit();
+        return true;
+      }
+      return false;
+    } catch {
+      return false;
+    }
+  }
+
   async pushToCloud(state = null, { silent = false, allowEmptyOverwrite = false, force = false, explicitMutation = false } = {}) {
     if (!supabaseAdapter.isSupabaseMode()) return false;
     if (this._pushInFlight) {
