@@ -22,6 +22,8 @@ class AppStore {
     this.lastAutoSettledCount = 0;
     this.cloudSyncStatus = 'idle'; // 'idle' | 'syncing' | 'synced' | 'schema_missing' | 'error'
     this.cloudHydrationError = '';
+    this.cloudAuthExpired = false;
+    this.isBootstrapping = true;
     this.lastCloudSyncAt = null;
     this._syncTimer = null;
     this._cloudHydrated = false;
@@ -62,61 +64,121 @@ class AppStore {
         localStorage.removeItem('istock_env_config_v1');
         localStorage.removeItem('istock_supabase_session_v1');
         localStorage.removeItem(AUTH_SESSION_KEY);
+        localStorage.removeItem(STORAGE_KEY);
         localStorage.setItem(CACHE_EPOCH_KEY, CACHE_EPOCH);
       }
     } catch {
       // ignore
     }
 
-    let loaded = null;
-    let migratedFromLegacy = false;
-    try {
-      if (typeof localStorage !== 'undefined') {
-        const raw = localStorage.getItem(STORAGE_KEY);
-        if (raw) {
-          const parsed = JSON.parse(raw);
-          if (parsed && parsed.business && Array.isArray(parsed.journalEntries)) {
-            loaded = parsed;
-            if ((parsed.schemaVersion || 1) < 4) {
-              migratedFromLegacy = true;
-            }
-          }
-        }
-      }
-    } catch {
-      loaded = null;
-    }
-
-    const initialState = loaded || createCleanSettingsState();
+    // Start with an unhydrated template in memory until finishBootstrap() pulls the authoritative DB from Supabase.
+    // Never trust stale localStorage business data in Supabase mode!
+    const initialState = createCleanSettingsState();
     this.engine = new IStockEngine(initialState, (nextState) => {
       this._persist(nextState);
       this._scheduleCloudPush(nextState, { explicitMutation: true });
       this._emit();
     });
-    if (migratedFromLegacy) {
-      // Non-destructive upgrade to schemaVersion 4 (NEVER auto-wipe existing data!)
-      this.engine.state.schemaVersion = 4;
-      this.engine.normalizeState();
-      this._persist(this.engine.state);
-    }
-    this.lastAutoSettledCount = this.engine.processAutoSettlements(todayWIB()).length;
-    if (!loaded) {
-      this._persist(this.engine.state);
-    }
 
-    // Restore auth session if valid
+    // Keep stored auth session intact until finishBootstrap() verifies it with Supabase
     this.authSession = this._loadAuthSession();
-    if (this.authSession?.userId) {
-      const exists = this.engine.state.users.find((u) => u.id === this.authSession.userId && u.isActive);
-      if (exists) {
-        this.engine.state.currentUserId = exists.id;
-      } else {
-        this._cloudHydrated = false;
-        this._lastSyncedRevision = null;
-        this.authSession = null;
-        this._saveAuthSession(null);
-      }
+    const sbSession = supabaseAdapter.getStoredSession();
+    if (!this.authSession && sbSession?.accessToken && sbSession?.user?.id) {
+      this.authSession = {
+        userId: sbSession.user.id,
+        mode: 'supabase',
+        email: sbSession.user.email || '',
+        loggedInAt: new Date().toISOString(),
+      };
+      this._saveAuthSession(this.authSession);
+    } else if (this.authSession && sbSession?.accessToken && this.authSession.mode !== 'supabase') {
+      this.authSession = { ...this.authSession, mode: 'supabase' };
+      this._saveAuthSession(this.authSession);
     }
+  }
+
+  async finishBootstrap() {
+    this.cloudAuthExpired = false;
+    try {
+      if (supabaseAdapter.isSupabaseMode()) {
+        // Erase any legacy localStorage DB copy so refresh/new-device ALWAYS reads directly from Supabase!
+        try {
+          if (typeof localStorage !== 'undefined') {
+            localStorage.removeItem(STORAGE_KEY);
+          }
+        } catch {
+          // ignore
+        }
+
+        const sbSession = supabaseAdapter.getStoredSession();
+        if (this.authSession && !sbSession?.accessToken) {
+          this.cloudAuthExpired = true;
+          this.authSession = null;
+          this._saveAuthSession(null);
+          return;
+        }
+        if (sbSession?.accessToken && !this.authSession && sbSession?.user?.id) {
+          this.authSession = {
+            userId: sbSession.user.id,
+            mode: 'supabase',
+            email: sbSession.user.email || '',
+            loggedInAt: new Date().toISOString(),
+          };
+          this._saveAuthSession(this.authSession);
+        } else if (this.authSession && this.authSession.mode !== 'supabase') {
+          this.authSession = { ...this.authSession, mode: 'supabase' };
+          this._saveAuthSession(this.authSession);
+        }
+
+        if (this.isAuthenticated()) {
+          await this.pullFromCloudWithRetry(3, { silent: true });
+          if (!this._cloudHydrated && this.cloudAuthExpired) {
+            supabaseAdapter.saveSession(null);
+            this.authSession = null;
+            this._saveAuthSession(null);
+            return;
+          }
+          if (this._cloudHydrated) {
+            this.lastAutoSettledCount = this.engine.processAutoSettlements(todayWIB()).length;
+          }
+        }
+      } else {
+        // Offline / local-only mode fallback (never active on Cloudflare + Supabase)
+        let loaded = null;
+        try {
+          if (typeof localStorage !== 'undefined') {
+            const raw = localStorage.getItem(STORAGE_KEY);
+            if (raw) {
+              const parsed = JSON.parse(raw);
+              if (parsed && parsed.business && Array.isArray(parsed.journalEntries)) loaded = parsed;
+            }
+          }
+        } catch {
+          loaded = null;
+        }
+        if (loaded) {
+          this.engine.state = loaded;
+          if ((this.engine.state.schemaVersion || 1) < 4) this.engine.state.schemaVersion = 4;
+          this.engine.normalizeState();
+        }
+        this.lastAutoSettledCount = this.engine.processAutoSettlements(todayWIB()).length;
+        if (this.authSession?.userId) {
+          const exists = this.engine.state.users.find((u) => u.id === this.authSession.userId && u.isActive);
+          if (exists) {
+            this.engine.state.currentUserId = exists.id;
+          } else {
+            this.authSession = null;
+            this._saveAuthSession(null);
+          }
+        }
+      }
+    } finally {
+      this.isBootstrapping = false;
+    }
+  }
+
+  hasPendingCloudWrite() {
+    return Boolean(this._pushInFlight || this._pushQueued || this._syncTimer);
   }
 
   isAuthenticated() {
@@ -181,7 +243,7 @@ class AppStore {
         explicitMutation,
         explicitResetConfirm,
       });
-    }, 450);
+    }, 60);
   }
 
   async pullFromCloudWithRetry(maxAttempts = 3, { silent = true } = {}) {
@@ -191,6 +253,7 @@ class AppStore {
         if (!silent) this._emit();
         return true;
       }
+      if (this.cloudAuthExpired) break;
       if (attempt < maxAttempts) {
         await new Promise((r) => setTimeout(r, 650 * attempt));
       }
@@ -202,6 +265,7 @@ class AppStore {
   async pullFromCloud({ silent = false } = {}) {
     if (!supabaseAdapter.isSupabaseMode()) return false;
     try {
+      this.cloudAuthExpired = false;
       this.cloudSyncStatus = 'syncing';
       const cloud = await supabaseAdapter.pullCloudState();
       if (cloud?.exists && cloud.state && cloud.state.business && Array.isArray(cloud.state.journalEntries)) {
@@ -277,7 +341,12 @@ class AppStore {
       return false;
     } catch (err) {
       this.cloudSyncStatus = 'error';
-      this.cloudHydrationError = err.message || 'Gagal memuat data dari Supabase.';
+      if (err?.status === 401) {
+        this.cloudAuthExpired = true;
+        this.cloudHydrationError = 'Sesi login berakhir. Silakan masuk kembali.';
+      } else {
+        this.cloudHydrationError = err.message || 'Gagal memuat data dari Supabase.';
+      }
       if (!silent) throw err;
       return false;
     }
@@ -910,6 +979,11 @@ class AppStore {
   _persist(state) {
     try {
       if (typeof localStorage !== 'undefined') {
+        if (supabaseAdapter.isSupabaseMode()) {
+          // Cloud-only source of truth: NEVER keep a stale DB copy in browser localStorage!
+          localStorage.removeItem(STORAGE_KEY);
+          return;
+        }
         localStorage.setItem(STORAGE_KEY, JSON.stringify(state));
       }
     } catch (err) {

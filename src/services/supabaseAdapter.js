@@ -369,7 +369,11 @@ export class SupabaseAdapter {
 
   async pullCloudState(accessToken = null) {
     const token = accessToken || this.getStoredSession()?.accessToken;
-    if (!token) return null;
+    if (!token) {
+      const err = new Error('Sesi login Supabase tidak ditemukan atau sudah berakhir.');
+      err.status = 401;
+      throw err;
+    }
 
     // 1. Prefer server-side sync-pull bridge (auto-refreshes JWT & immune to browser RLS/header quirks)
     if (typeof window !== 'undefined' && typeof fetch === 'function') {
@@ -385,9 +389,10 @@ export class SupabaseAdapter {
           };
         }
       } catch (err) {
-        if (err.status !== 404 && err.status !== 503) {
-          // Fall through to direct PostgREST below if bridge fails transiently (read-only!)
-        }
+        // Propagate 401 immediately so expired session redirects to Login cleanly (never renders empty DB!)
+        if (err.status === 401) throw err;
+        // Only fall back to direct PostgREST when running on static hosting without Worker API (404)
+        if (err.status !== 404) throw err;
       }
     }
 

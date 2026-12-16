@@ -104,9 +104,63 @@ function renderApp() {
 
   const engine = appStore.engine;
 
-  // Render modern Login screen if not authenticated
+  // 1. Show clean cloud-loading gate during initial boot / refresh so stale/empty numbers NEVER flash
+  if (appStore.isBootstrapping) {
+    root.innerHTML = `
+      <div style="min-height:100vh;width:100%;display:flex;align-items:center;justify-content:center;padding:24px;background:var(--bg);">
+        <div style="max-width:400px;width:100%;background:var(--surface);border:1px solid var(--border);border-radius:16px;padding:32px 28px;text-align:center;box-shadow:0 8px 30px rgba(15,23,42,0.06);">
+          <div style="width:42px;height:42px;margin:0 auto 14px;border-radius:50%;border:3px solid var(--border);border-top-color:var(--primary);animation:spin 0.8s linear infinite;"></div>
+          <div style="font-weight:700;font-size:16px;color:var(--text);margin-bottom:6px;">Mengambil Database dari Supabase...</div>
+          <div style="font-size:13px;color:var(--muted);line-height:1.5;">Memastikan data terbaru dari cloud termuat sebelum menampilkan halaman.</div>
+        </div>
+      </div>
+    `;
+    return;
+  }
+
+  // 2. Render modern Login screen if not authenticated
   if (!appStore.isAuthenticated()) {
     renderLoginPage(root, engine);
+    return;
+  }
+
+  // 3. Hard gate in Supabase mode: NEVER show an empty/unhydrated local dashboard if cloud pull failed!
+  if (appStore.authSession?.mode === 'supabase' && !appStore._cloudHydrated) {
+    root.innerHTML = `
+      <div style="min-height:100vh;width:100%;display:flex;align-items:center;justify-content:center;padding:24px;background:var(--bg);">
+        <div style="max-width:460px;width:100%;background:var(--surface);border:1px solid #FDE68A;border-radius:16px;padding:30px 26px;text-align:center;box-shadow:0 8px 30px rgba(15,23,42,0.06);">
+          <div style="font-weight:700;font-size:17px;color:#92400E;margin-bottom:8px;">Database Supabase Belum Termuat</div>
+          <div style="font-size:13px;color:var(--muted);line-height:1.6;margin-bottom:18px;">
+            ${escapeHTML(appStore.cloudHydrationError || 'Koneksi ke Supabase terputus saat memuat data.')}<br />
+            Aplikasi tidak menampilkan data kosong/lokal agar database utama kamu di Supabase tetap aman dan tidak pernah tertimpa.
+          </div>
+          <div style="display:flex;gap:10px;justify-content:center;flex-wrap:wrap;">
+            <button type="button" class="btn btn-primary" id="btn-retry-cloud-hydrate-gate">Muat Ulang dari Supabase</button>
+            <button type="button" class="btn btn-secondary" id="btn-relogin-cloud-gate">Login Ulang</button>
+          </div>
+        </div>
+      </div>
+    `;
+    root.querySelector('#btn-retry-cloud-hydrate-gate')?.addEventListener('click', async () => {
+      const btn = root.querySelector('#btn-retry-cloud-hydrate-gate');
+      if (btn) {
+        btn.disabled = true;
+        btn.textContent = 'Menghubungkan...';
+      }
+      const ok = await appStore.pullFromCloudWithRetry(2, { silent: false });
+      if (ok) {
+        showToast('Database terbaru dari Supabase berhasil dimuat!');
+      } else if (appStore.cloudAuthExpired) {
+        appStore.logout();
+        showToast('Sesi login berakhir. Silakan masuk kembali.', 'error');
+      } else {
+        showToast('Masih gagal terhubung ke Supabase. Cek koneksi internet lalu coba lagi.', 'error');
+        renderApp();
+      }
+    });
+    root.querySelector('#btn-relogin-cloud-gate')?.addEventListener('click', () => {
+      appStore.logout();
+    });
     return;
   }
 
@@ -756,12 +810,14 @@ if (typeof document !== 'undefined') {
 appStore.subscribe(() => renderApp());
 
 async function bootstrap() {
+  renderApp(); // Show clean "Mengambil Database dari Supabase..." loader immediately
   await initEnvConfig();
   await appStore.refreshPublicApprovalPolicy({ silent: true });
-  if (appStore.authSession?.mode === 'supabase') {
-    await appStore.pullFromCloudWithRetry(3, { silent: true });
-  }
+  await appStore.finishBootstrap();
   renderApp();
+  if (appStore.cloudAuthExpired) {
+    showToast('Sesi login telah berakhir. Silakan masuk kembali untuk memuat database Supabase.', 'error');
+  }
   if (appStore.isAuthenticated()) {
     const cur = appStore.engine.getCurrentUser();
     if (cur && appStore.engine.isMaster(cur)) {
@@ -772,6 +828,15 @@ async function bootstrap() {
     showToast(`${appStore.lastAutoSettledCount} pencairan platform jatuh tempo otomatis cair ke rekening rencana`);
     appStore.lastAutoSettledCount = 0;
   }
+}
+
+if (typeof window !== 'undefined') {
+  window.addEventListener('beforeunload', (e) => {
+    if (appStore.hasPendingCloudWrite()) {
+      e.preventDefault();
+      e.returnValue = '';
+    }
+  });
 }
 
 bootstrap();
