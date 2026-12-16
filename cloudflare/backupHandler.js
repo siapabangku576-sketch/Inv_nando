@@ -259,7 +259,11 @@ export async function handleBackupSyncApi({
 
     const expectedRevision =
       typeof body?.expectedRevision === 'number' && Number.isFinite(body.expectedRevision) ? body.expectedRevision : null;
-    const allowEmptyOverwrite = Boolean(body?.allowEmptyOverwrite) && auth.user.role === 'owner';
+    const isInitialSeedOnly = Boolean(body?.initialSeedOnly);
+    const isExplicitMasterReset =
+      auth.user.role === 'owner' &&
+      Boolean(body?.allowEmptyOverwrite) &&
+      body?.explicitResetConfirm === 'RESET_DB';
     const forceOverwrite = Boolean(body?.force) && auth.user.role === 'owner';
 
     const remoteRow = await fetchRow(sbUrl, sbSecret, WORKSPACE_KEY);
@@ -275,9 +279,57 @@ export async function handleBackupSyncApi({
     const isIntentionalLastDelete =
       Boolean(body?.explicitMutation) && isSameWorkspace && isSyncedRevision && remoteCount <= 10;
 
+    // LOCK 0A: NEVER allow an unhydrated brand-new device template to overwrite an existing cloud DB
+    if (remoteState && incomingState.isUnhydratedTemplate === true && !isExplicitMasterReset && !forceOverwrite) {
+      return {
+        status: 409,
+        data: {
+          code: 'UNHYDRATED_TEMPLATE',
+          error: 'Perangkat baru belum selesai menarik data cloud. Sinkronisasi diblokir demi melindungi database.',
+          remoteRevision,
+          remoteUpdatedAt: remoteRow.updated_at,
+          remoteState,
+        },
+      };
+    }
+
+    // LOCK 0B: NEVER allow an initial-seed call to overwrite an existing cloud DB
+    if (remoteState && isInitialSeedOnly) {
+      return {
+        status: 409,
+        data: {
+          code: 'INITIAL_SEED_CONFLICT',
+          error: 'Database cloud sudah tersedia. Menarik data terbaru dari cloud...',
+          remoteRevision,
+          remoteUpdatedAt: remoteRow.updated_at,
+          remoteState,
+        },
+      };
+    }
+
+    // LOCK 0C: MANDATORY REVISION — any device that has never hydrated (expectedRevision null/0) CANNOT write over an existing cloud DB
+    if (
+      remoteState &&
+      (remoteRevision > 0 || remoteCount > 0) &&
+      (expectedRevision === null || expectedRevision <= 0) &&
+      !forceOverwrite &&
+      !isExplicitMasterReset
+    ) {
+      return {
+        status: 409,
+        data: {
+          code: 'UNHYDRATED_CLIENT',
+          error: 'Perangkat belum tersinkron dengan versi cloud terbaru. Menarik data cloud terlebih dahulu...',
+          remoteRevision,
+          remoteUpdatedAt: remoteRow.updated_at,
+          remoteState,
+        },
+      };
+    }
+
     // LOCK 1: Never let an empty/stale browser wipe a non-empty cloud database
-    // (Allows an already-synced user to intentionally delete their last remaining transaction, while still saving an auto-snapshot first!)
-    if (remoteState && remoteCount > 0 && localCount === 0 && !allowEmptyOverwrite && !isIntentionalLastDelete) {
+    // (Allows ONLY explicit Master Reset with confirmation OR an already-synced user intentionally deleting their last remaining records)
+    if (remoteState && remoteCount > 0 && localCount === 0 && !isExplicitMasterReset && !isIntentionalLastDelete) {
       return {
         status: 409,
         data: {
@@ -290,8 +342,48 @@ export async function handleBackupSyncApi({
       };
     }
 
-    // LOCK 2: Never let an older browser tab from another user/device overwrite newer commits
-    // (Allow the same user's active session to commit consecutive CRUD edits smoothly unless trying to shrink data)
+    // LOCK 2: Workspace identity lock — a brand-new local workspace ID can NEVER overwrite a populated cloud workspace
+    if (
+      remoteState &&
+      remoteCount > 0 &&
+      remoteState.business?.id &&
+      incomingState.business?.id &&
+      remoteState.business.id !== incomingState.business.id &&
+      !forceOverwrite &&
+      !isExplicitMasterReset
+    ) {
+      return {
+        status: 409,
+        data: {
+          code: 'WORKSPACE_MISMATCH',
+          error: 'ID workspace lokal berbeda dengan database cloud aktif. Menarik data cloud resmi...',
+          remoteRevision,
+          remoteUpdatedAt: remoteRow.updated_at,
+          remoteState,
+        },
+      };
+    }
+
+    // LOCK 3: Anti-Mass-Drop Guard — block any sudden massive drop in operational records in a single sync-push
+    const dropAmount = remoteCount - localCount;
+    const isMassDrop =
+      remoteState &&
+      remoteCount >= 6 &&
+      (dropAmount > 8 || localCount < Math.floor(remoteCount * 0.5));
+    if (isMassDrop && !forceOverwrite && !isExplicitMasterReset) {
+      return {
+        status: 409,
+        data: {
+          code: 'BLOCKED_MASS_DROP',
+          error: 'Perubahan mencurigakan (penurunan drastis jumlah data) diblokir otomatis untuk melindungi database cloud.',
+          remoteRevision,
+          remoteUpdatedAt: remoteRow.updated_at,
+          remoteState,
+        },
+      };
+    }
+
+    // LOCK 4: Never let an older browser tab from another user/device overwrite newer commits
     const isSameUser = Boolean(remoteRow?.updated_by && auth.user?.id && remoteRow.updated_by === auth.user.id);
     if (
       remoteState &&
@@ -299,7 +391,7 @@ export async function handleBackupSyncApi({
       expectedRevision !== null &&
       expectedRevision < remoteRevision &&
       !forceOverwrite &&
-      (!isSameUser || localCount < remoteCount)
+      (!isSameUser || localCount < remoteCount || remoteRevision - expectedRevision > 2)
     ) {
       return {
         status: 409,
@@ -313,8 +405,16 @@ export async function handleBackupSyncApi({
       };
     }
 
+    // Strip unhydrated template marker before persisting authoritative state
+    delete incomingState.isUnhydratedTemplate;
+    if (isExplicitMasterReset || forceOverwrite) {
+      incomingState._allowMasterReset = true;
+    } else {
+      delete incomingState._allowMasterReset;
+    }
+
     // AUTO-BACKUP: Preserve pre-reset snapshot if Master explicitly clears DB
-    if (remoteState && remoteCount > 0 && allowEmptyOverwrite && localCount === 0) {
+    if (remoteState && remoteCount > 0 && isExplicitMasterReset && localCount === 0) {
       await writeSnapshot(sbUrl, sbSecret, {
         key: `__snap_prereset_${snapTimestampId()}`,
         kind: 'PRE_RESET',
@@ -526,6 +626,8 @@ export async function handleBackupSyncApi({
 
     const nextRevision = Math.max(currentRev, Number(restoredData.syncRevision || 0)) + 1;
     restoredData.syncRevision = nextRevision;
+    delete restoredData.isUnhydratedTemplate;
+    restoredData._allowMasterReset = true;
     const now = new Date().toISOString();
 
     await upsertRow(sbUrl, sbSecret, {

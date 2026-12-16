@@ -365,6 +365,17 @@ function renderApp() {
       </header>
 
       <main class="content-body ${animClass}">
+        ${
+          appStore.authSession?.mode === 'supabase' && !appStore._cloudHydrated
+            ? `<div style="margin-bottom:14px;padding:12px 16px;border-radius:10px;border:1px solid #FDE68A;background:#FFFBEB;color:#92400E;display:flex;align-items:center;justify-content:space-between;gap:12px;flex-wrap:wrap;font-size:13px;">
+                <div>
+                  <strong>Menyinkronkan data dari Supabase...</strong>
+                  <span style="margin-left:6px;">${escapeHTML(appStore.cloudHydrationError || 'Sinkronisasi ke cloud ditahan sementara sampai data terbaru berhasil dimuat agar database tidak tertimpa.')}</span>
+                </div>
+                <button type="button" class="btn btn-sm btn-primary" id="btn-retry-cloud-hydrate">Muat Ulang Data Cloud</button>
+              </div>`
+            : ''
+        }
         <div class="page-heading-block">
           <h1>${escapeHTML(meta.title)}</h1>
           <div class="page-subtitle">${escapeHTML(meta.sub)}</div>
@@ -382,6 +393,12 @@ function renderApp() {
   `;
 
   // Wire navigation & global controls
+  root.querySelector('#btn-retry-cloud-hydrate')?.addEventListener('click', async () => {
+    const ok = await appStore.pullFromCloudWithRetry(2, { silent: false });
+    if (ok) showToast('Data cloud Supabase berhasil dimuat!');
+    else showToast('Masih belum bisa terhubung ke Supabase. Cek koneksi internet lalu coba lagi.', 'error');
+  });
+
   root.querySelectorAll('[data-toggle-menu]').forEach((btn) => {
     btn.addEventListener('click', () => {
       const menuKey = btn.dataset.toggleMenu;
@@ -742,7 +759,7 @@ async function bootstrap() {
   await initEnvConfig();
   await appStore.refreshPublicApprovalPolicy({ silent: true });
   if (appStore.authSession?.mode === 'supabase') {
-    await appStore.pullFromCloud({ silent: true });
+    await appStore.pullFromCloudWithRetry(3, { silent: true });
   }
   renderApp();
   if (appStore.isAuthenticated()) {
@@ -771,12 +788,21 @@ setInterval(() => {
 // Live multi-device cloud refresh (only when idle & no modal is open so active edits are never interrupted)
 const triggerSafeCloudRefresh = () => {
   if (!appStore.isAuthenticated()) return;
+  if (appStore.authSession?.mode === 'supabase' && !appStore._cloudHydrated) {
+    appStore.pullFromCloud({ silent: false }).catch(() => {});
+    return;
+  }
   const hasOpenModal = Boolean(document.getElementById('modal-root')?.innerHTML.trim());
   const hasOpenPopup = Boolean(document.getElementById('crud-popup-root')?.innerHTML.trim());
   if (hasOpenModal || hasOpenPopup) return;
   appStore.syncFromCloudIfNewer();
 };
 setInterval(triggerSafeCloudRefresh, 25 * 1000);
+setInterval(() => {
+  if (appStore.isAuthenticated() && appStore.authSession?.mode === 'supabase' && !appStore._cloudHydrated) {
+    appStore.pullFromCloud({ silent: false }).catch(() => {});
+  }
+}, 8 * 1000);
 if (typeof document !== 'undefined') {
   document.addEventListener('visibilitychange', () => {
     if (document.visibilityState === 'visible') triggerSafeCloudRefresh();

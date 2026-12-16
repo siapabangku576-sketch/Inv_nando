@@ -378,6 +378,7 @@ export class SupabaseAdapter {
         if (res && typeof res.exists === 'boolean') {
           return {
             exists: res.exists,
+            authoritative: true,
             state: res.state || null,
             updatedAt: res.updatedAt || null,
             syncRevision: Number(res.syncRevision || res.state?.syncRevision || 0),
@@ -385,7 +386,7 @@ export class SupabaseAdapter {
         }
       } catch (err) {
         if (err.status !== 404 && err.status !== 503) {
-          // Fall through to direct PostgREST below if bridge fails transiently
+          // Fall through to direct PostgREST below if bridge fails transiently (read-only!)
         }
       }
     }
@@ -398,12 +399,14 @@ export class SupabaseAdapter {
       if (Array.isArray(rows) && rows[0]?.state_json) {
         return {
           exists: true,
+          authoritative: false,
           state: rows[0].state_json,
           updatedAt: rows[0].updated_at,
           syncRevision: Number(rows[0].state_json?.syncRevision || 0),
         };
       }
-      return { exists: false, state: null, updatedAt: null, syncRevision: 0 };
+      // NEVER treat an unverified PostgREST empty array as authoritative "DB doesn't exist" (could be RLS/token glitch)
+      return { exists: false, authoritative: false, state: null, updatedAt: null, syncRevision: 0 };
     } catch (err) {
       // Table not created yet (404 / PGRST205) -> return null gracefully
       if (err.status === 404 || err.code === 'PGRST205') return null;
@@ -414,78 +417,91 @@ export class SupabaseAdapter {
   async pushCloudState(
     state,
     accessToken = null,
-    { expectedRevision = null, allowEmptyOverwrite = false, force = false, explicitMutation = false } = {}
+    {
+      expectedRevision = null,
+      allowEmptyOverwrite = false,
+      force = false,
+      explicitMutation = false,
+      initialSeedOnly = false,
+      explicitResetConfirm = '',
+    } = {}
   ) {
     const session = this.getStoredSession();
     const token = accessToken || session?.accessToken;
     if (!token || !state) return false;
 
-    // 1. Prefer Protected Server Sync Bridge (/api/supabase/sync-push):
-    //    Enforces Anti-Empty Lock, Anti-Stale Revision Lock, and Automatic Daily + Rolling Cloud Snapshots!
+    // 1. Protected Server Sync Bridge (/api/supabase/sync-push):
+    //    Enforces ALL 6 Locks (Unhydrated Template, Mandatory Revision, Anti-Empty, Workspace ID, Anti-Mass-Drop, Anti-Stale) + Auto-Snapshots!
     if (typeof window !== 'undefined' && typeof fetch === 'function') {
-      try {
-        const doBridgePush = async (retried = false) => {
-          const res = await fetch('/api/supabase/sync-push', {
-            method: 'POST',
-            headers: this._bridgeHeaders(),
-            body: JSON.stringify({
-              state,
-              expectedRevision,
-              allowEmptyOverwrite,
-              force,
-              explicitMutation,
-            }),
-          });
-          if (res.status === 401 && !retried) {
-            const refreshed = await this.refreshSession();
-            if (refreshed?.accessToken) return doBridgePush(true);
-          }
-          const json = await res.json().catch(() => ({}));
-          if (res.status === 409) {
-            return {
-              ok: false,
-              conflict: true,
-              code: json.code || 'STALE_REVISION',
-              error: json.error || 'Konflik sinkronisasi cloud.',
-              remoteState: json.remoteState || null,
-              remoteRevision: json.remoteRevision || 0,
-              remoteUpdatedAt: json.remoteUpdatedAt || null,
-            };
-          }
-          if (res.ok) {
-            return {
-              ok: true,
-              syncRevision: json.syncRevision || state.syncRevision || 1,
-              updatedAt: json.updatedAt || new Date().toISOString(),
-            };
-          }
-          // If bridge route doesn't exist (404 on static GitHub Pages), fall back to direct REST below
-          if (res.status === 404 || res.status === 503) return null;
-          throw new Error(json.error || `Gagal sinkronisasi ke cloud (HTTP ${res.status})`);
-        };
+      const doBridgePush = async (retried = false) => {
+        const res = await fetch('/api/supabase/sync-push', {
+          method: 'POST',
+          headers: this._bridgeHeaders(),
+          body: JSON.stringify({
+            state,
+            expectedRevision,
+            allowEmptyOverwrite,
+            force,
+            explicitMutation,
+            initialSeedOnly,
+            explicitResetConfirm,
+          }),
+        });
+        if (res.status === 401 && !retried) {
+          const refreshed = await this.refreshSession();
+          if (refreshed?.accessToken) return doBridgePush(true);
+        }
+        const json = await res.json().catch(() => ({}));
+        if (res.status === 409) {
+          return {
+            ok: false,
+            conflict: true,
+            code: json.code || 'STALE_REVISION',
+            error: json.error || 'Konflik sinkronisasi cloud.',
+            remoteState: json.remoteState || null,
+            remoteRevision: json.remoteRevision || 0,
+            remoteUpdatedAt: json.remoteUpdatedAt || null,
+          };
+        }
+        if (res.ok) {
+          return {
+            ok: true,
+            syncRevision: json.syncRevision || state.syncRevision || 1,
+            updatedAt: json.updatedAt || new Date().toISOString(),
+          };
+        }
+        // Only fall back to direct REST when running on purely static hosting where /api/* does not exist (404)
+        if (res.status === 404) return null;
+        throw new Error(json.error || `Gagal sinkronisasi ke cloud (HTTP ${res.status})`);
+      };
 
-        const bridgeOut = await doBridgePush(false);
-        if (bridgeOut !== null) return bridgeOut;
-      } catch (err) {
-        if (err && /Gagal sinkronisasi|Konflik/i.test(err.message)) throw err;
-        // fallback to direct REST on static hosts
-      }
+      const bridgeOut = await doBridgePush(false);
+      if (bridgeOut !== null) return bridgeOut;
     }
 
-    // 2. Fallback direct PostgREST sync (still enforces Anti-Empty guard!)
+    // 2. Static-host fallback only (never reached on Cloudflare Worker; enforces full Anti-Empty/Unhydrated guards)
+    if (state.isUnhydratedTemplate === true && !initialSeedOnly && !force) {
+      return { ok: false, conflict: true, code: 'UNHYDRATED_TEMPLATE' };
+    }
     try {
       const localCount = this.countOperationalRecords(state);
       const remote = await this.pullCloudState(token).catch(() => null);
       if (remote?.exists && remote.state) {
         const remoteCount = this.countOperationalRecords(remote.state);
         const sameBiz = Boolean(remote.state.business?.id && state.business?.id && remote.state.business.id === state.business.id);
+        const isExplicitReset = allowEmptyOverwrite && explicitResetConfirm === 'RESET_DB';
         const intentionalLastDel = explicitMutation && sameBiz && remoteCount <= 10;
-        if (remoteCount > 0 && localCount === 0 && !allowEmptyOverwrite && !intentionalLastDel) {
-          console.warn('[iStock] Blocked accidental empty overwrite of non-empty cloud database.');
+        if (
+          initialSeedOnly ||
+          (remoteCount > 0 && localCount === 0 && !isExplicitReset && !intentionalLastDel) ||
+          (remoteCount > 0 && !sameBiz && !force && !isExplicitReset) ||
+          (remoteCount >= 6 && localCount < Math.floor(remoteCount * 0.5) && !force && !isExplicitReset)
+        ) {
+          console.warn('[iStock] Blocked unsafe overwrite of non-empty cloud database.');
           return {
             ok: false,
             conflict: true,
-            code: 'BLOCKED_EMPTY_OVERWRITE',
+            code: 'BLOCKED_UNSAFE_OVERWRITE',
             remoteState: remote.state,
             remoteRevision: Number(remote.state.syncRevision || 0),
             remoteUpdatedAt: remote.updatedAt,

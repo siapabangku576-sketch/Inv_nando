@@ -572,9 +572,11 @@ export function createCleanSettingsState(baseDate = todayWIB()) {
   const engine = new IStockEngine(demo);
   engine.clearDatabaseKeepSettings({ preserveOpeningFinance: false });
   // Remove synthetic demo people, contacts & addresses so zero hardcoded names remain
+  engine.state.business.id = `biz_unhydrated_${Math.random().toString(36).slice(2, 10)}`;
   engine.state.business.name = 'iStock Store';
   engine.state.business.address = '';
   engine.state.business.contact = '';
+  engine.state.isUnhydratedTemplate = true;
   engine.state.savedContacts = [];
   engine.state.resellerPjs = [];
   engine.state.resellerTippers = [];
