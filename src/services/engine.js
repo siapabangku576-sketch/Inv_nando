@@ -1213,33 +1213,17 @@ export class IStockEngine {
   }
 
   // --------------------------------------------------------------------------
-  // IMEI Uniqueness Validation (Cross-slot & Strict 4-digit Text)
+  // IMEI Format Validation (Strict 4-digit Text; duplicate 4-digit IMEIs allowed)
   // --------------------------------------------------------------------------
-  _validateUnitIMEIs(imei1Raw, imei2Raw = '', excludeUnitId = null) {
+  _validateUnitIMEIs(imei1Raw, imei2Raw = '') {
     const imei1 = String(imei1Raw || '').trim();
     const imei2 = String(imei2Raw || '').trim();
 
     if (!validateIMEI(imei1)) {
       throw new Error('IMEI 1 wajib terdiri dari tepat 4 digit angka');
     }
-    if (imei2 !== '') {
-      if (!validateIMEI(imei2)) {
-        throw new Error('IMEI 2 harus terdiri dari tepat 4 digit angka jika diisi');
-      }
-      if (imei1 === imei2) {
-        throw new Error('IMEI 1 dan IMEI 2 pada unit yang sama tidak boleh identik');
-      }
-    }
-
-    for (const unit of this.state.inventoryUnits) {
-      if (excludeUnitId && unit.id === excludeUnitId) continue;
-      const existing = [unit.imei1, unit.imei2].filter(Boolean);
-      if (existing.includes(imei1)) {
-        throw new Error(`IMEI ${imei1} sudah terdaftar pada unit lain (${unit.modelName} ${unit.storage})`);
-      }
-      if (imei2 && existing.includes(imei2)) {
-        throw new Error(`IMEI ${imei2} sudah terdaftar pada unit lain (${unit.modelName} ${unit.storage})`);
-      }
+    if (imei2 !== '' && !validateIMEI(imei2)) {
+      throw new Error('IMEI 2 harus terdiri dari tepat 4 digit angka jika diisi');
     }
 
     return { imei1, imei2 };
@@ -1645,9 +1629,6 @@ export class IStockEngine {
       const validated = this._validateUnitIMEIs(tradeIn.imei1, tradeIn.imei2 || '');
       tradeInImei1 = validated.imei1;
       tradeInImei2 = validated.imei2;
-      if ([unit.imei1, unit.imei2].filter(Boolean).some((x) => x === tradeInImei1 || (tradeInImei2 && x === tradeInImei2))) {
-        throw new Error('IMEI unit barter masuk tidak boleh sama dengan unit yang keluar');
-      }
       tradeInVariant = this.ensureVariant({
         modelName: tradeIn.modelName,
         storage: tradeIn.storage,
@@ -3354,7 +3335,9 @@ export class IStockEngine {
     const code = String(imeiRaw || '').trim();
     if (!code) throw new Error('Masukkan 4 digit IMEI untuk dicek');
 
-    const matched = opname.items.find((i) => i.imei1 === code || (i.imei2 && i.imei2 === code));
+    const matched =
+      opname.items.find((i) => (i.imei1 === code || (i.imei2 && i.imei2 === code)) && i.checkStatus !== 'FOUND') ||
+      opname.items.find((i) => i.imei1 === code || (i.imei2 && i.imei2 === code));
     if (matched) {
       const alreadyFound = matched.checkStatus === 'FOUND';
       matched.checkStatus = 'FOUND';

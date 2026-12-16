@@ -996,12 +996,12 @@ function openReceiveUnitModal(engine, navigate) {
         </div>
 
         <div class="form-section">
-          <div class="form-section-title">${icon('shield', 15)} 2. Identitas IMEI (4 Digit Angka Unik)</div>
+          <div class="form-section-title">${icon('shield', 15)} 2. Identitas IMEI (4 Digit Angka)</div>
           <div class="form-grid cols-3">
             <div class="form-field">
               <label>IMEI 1 (4 Digit) <span class="req">*</span></label>
               <input class="input mono" name="imei1" id="rcv-imei1" maxlength="4" inputmode="numeric" placeholder="Contoh: 4101" required />
-              <span class="field-hint" id="rcv-imei1-hint">4 digit terakhir IMEI, tidak boleh duplikat.</span>
+              <span class="field-hint" id="rcv-imei1-hint">Masukkan 4 digit terakhir IMEI.</span>
             </div>
             <div class="form-field">
               <label>IMEI 2 (Opsional, 4 Digit)</label>
@@ -1082,7 +1082,7 @@ function openReceiveUnitModal(engine, navigate) {
       imei1Input?.addEventListener('input', () => {
         const v = imei1Input.value.trim();
         if (!v) {
-          imei1Hint.textContent = '4 digit terakhir IMEI, tidak boleh duplikat.';
+          imei1Hint.textContent = 'Masukkan 4 digit terakhir IMEI.';
           imei1Hint.style.color = 'var(--muted)';
         } else if (validateIMEI(v)) {
           imei1Hint.textContent = 'Format IMEI valid (4 digit).';

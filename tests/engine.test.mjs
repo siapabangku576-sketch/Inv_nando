@@ -138,7 +138,7 @@ describe('iStock Acceptance Criteria & Double-Entry Reconciliation', () => {
     assert.equal(cf.closingCash, 21_500_000);
   });
 
-  it('2. Enforces 4-digit IMEI validation, leading zeros, and cross-slot uniqueness', () => {
+  it('2. Enforces 4-digit IMEI format & leading zeros while allowing duplicate 4-digit IMEIs', () => {
     const { engine, storeA, pmTransfer, accMain } = createBasicBusiness();
 
     // Non-4 digit rejected (both too short and 15 digits)
@@ -169,24 +169,8 @@ describe('iStock Acceptance Criteria & Double-Entry Reconciliation', () => {
       })
     );
 
-    // Identical IMEI 1 & 2 rejected
-    assert.throws(() =>
-      engine.receiveUnit({
-        receivedDate: '2026-12-02',
-        modelName: 'iPhone 15',
-        storage: '128 GB',
-        color: 'Blue',
-        imei1: '0001',
-        imei2: '0001',
-        storeId: storeA.id,
-        purchasePrice: 5_000_000,
-        purchaseMethodId: pmTransfer.id,
-        purchaseAccountId: accMain.id,
-      })
-    );
-
-    // Valid 4-digit IMEI
-    engine.receiveUnit({
+    // Valid 4-digit IMEI with leading zeros
+    const u1 = engine.receiveUnit({
       receivedDate: '2026-12-02',
       modelName: 'iPhone 15',
       storage: '128 GB',
@@ -198,23 +182,23 @@ describe('iStock Acceptance Criteria & Double-Entry Reconciliation', () => {
       purchaseMethodId: pmTransfer.id,
       purchaseAccountId: accMain.id,
     });
+    assert.equal(u1.imei1, '0001');
 
-    // Cross-slot duplicate rejected
-    assert.throws(
-      () =>
-        engine.receiveUnit({
-          receivedDate: '2026-12-02',
-          modelName: 'iPhone 15',
-          storage: '256 GB',
-          color: 'Pink',
-          imei1: '0002',
-          storeId: storeA.id,
-          purchasePrice: 5_000_000,
-          purchaseMethodId: pmTransfer.id,
-          purchaseAccountId: accMain.id,
-        }),
-      /sudah terdaftar/
-    );
+    // Duplicate 4-digit IMEI across different units is allowed without error
+    const u2 = engine.receiveUnit({
+      receivedDate: '2026-12-02',
+      modelName: 'iPhone 15',
+      storage: '256 GB',
+      color: 'Pink',
+      imei1: '0001',
+      imei2: '0002',
+      storeId: storeA.id,
+      purchasePrice: 5_000_000,
+      purchaseMethodId: pmTransfer.id,
+      purchaseAccountId: accMain.id,
+    });
+    assert.equal(u2.imei1, '0001');
+    assert.notEqual(u1.id, u2.id);
   });
 
   it('3. Inventory readiness statuses: only Siap Jual (AVAILABLE) can be sold', () => {
