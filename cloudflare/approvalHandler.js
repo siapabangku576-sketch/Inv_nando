@@ -325,16 +325,19 @@ export async function handleApprovalApi({ method, urlPath, authHeader = '', body
 
     const store = await loadApprovalStore(sbUrl, sbSecret);
 
-    // Master changing their OWN password while logged in is always immediate
+    // Security guard: ONLY an already-authenticated user changing their OWN password can apply immediately!
+    // Unauthenticated "Lupa Password" from the login page MUST ALWAYS go through Master approval so no attacker can hijack any account.
+    let isAuthenticatedSelf = false;
     let isMasterSelf = false;
     if (authHeader) {
       const caller = await verifyCaller(authHeader, sbUrl, sbPub, sbSecret);
-      if (caller.ok && caller.user.role === 'owner' && caller.user.email === email) {
-        isMasterSelf = true;
+      if (caller.ok && caller.user.email === email) {
+        isAuthenticatedSelf = true;
+        if (caller.user.role === 'owner') isMasterSelf = true;
       }
     }
 
-    if (isMasterSelf || !store.policy.requirePasswordApproval) {
+    if (isMasterSelf || (isAuthenticatedSelf && !store.policy.requirePasswordApproval)) {
       const updRes = await fetch(`${sbUrl}/auth/v1/admin/users/${targetAuth.id}`, {
         method: 'PUT',
         headers: adminHeaders(sbSecret),

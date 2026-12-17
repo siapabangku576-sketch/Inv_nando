@@ -211,6 +211,19 @@ export function escapeHTML(value) {
 }
 
 /**
+ * Strictly validate an uploaded image data URL to prevent stored DOM XSS (blocks javascript:, svg+xml, quotes, HTML).
+ */
+export function sanitizeImageDataUrl(value) {
+  if (typeof value !== 'string') return '';
+  const trimmed = value.trim();
+  if (!trimmed || trimmed.length > 7_000_000) return '';
+  if (!/^data:image\/(?:jpeg|jpg|png|webp);base64,[A-Za-z0-9+/=]+$/i.test(trimmed)) {
+    return '';
+  }
+  return trimmed;
+}
+
+/**
  * Generate a unique ID (UUID v4 where supported).
  */
 export function generateId(prefix = '') {
@@ -239,7 +252,11 @@ export function formatPercent(numerator, denominator) {
  */
 export function toCSV(headers, rows) {
   const escapeCell = (val) => {
-    const str = val === null || val === undefined ? '' : String(val);
+    let str = val === null || val === undefined ? '' : String(val);
+    // Neutralize Excel/Sheets CSV formula injection (=, +, @, tab, CR) on non-numeric strings
+    if (/^[=@\t\r]/.test(str) || (/^\+/.test(str) && !/^\+\d+$/.test(str))) {
+      str = `'${str}`;
+    }
     if (/[",\r\n]/.test(str)) {
       return `"${str.replace(/"/g, '""')}"`;
     }

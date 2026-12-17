@@ -4,15 +4,25 @@
 // - SUPABASE_PUBLISHABLE_KEY
 // - SUPABASE_SECRET_KEY (keep as encrypted Secret!)
 
-import { handleApprovalApi, verifyMaster } from './approvalHandler.js';
+import { handleApprovalApi, verifyCaller, verifyMaster } from './approvalHandler.js';
 import { handleBackupSyncApi } from './backupHandler.js';
+import {
+  applySecurityHeaders,
+  buildSecurityHeaders,
+  buildSecurityTxtBody,
+  checkPublicRateLimit,
+  isAllowedRequestOrigin,
+  isForbiddenStaticPath,
+  ROBOTS_TXT_BODY,
+} from './security.js';
 
-function jsonResponse(data, status = 200) {
+function jsonResponse(data, status = 200, { isHttps = true } = {}) {
   return new Response(JSON.stringify(data), {
     status,
     headers: {
       'Content-Type': 'application/json; charset=utf-8',
       'Cache-Control': 'no-store',
+      ...buildSecurityHeaders({ isHttps, isApi: true }),
     },
   });
 }
@@ -25,22 +35,57 @@ function normalizeUrl(raw) {
 }
 
 async function handleApi(request, env, urlPath, ctx = null) {
+  const urlObj = new URL(request.url);
+  const isHttps = urlObj.protocol === 'https:';
   const sbUrl = normalizeUrl(env.SUPABASE_URL);
   const sbPub = String(env.SUPABASE_PUBLISHABLE_KEY || '').trim();
   const sbSecret = String(env.SUPABASE_SECRET_KEY || '').trim();
 
+  // Anti-CSRF Origin validation for all state-changing API calls
+  if (
+    !isAllowedRequestOrigin({
+      method: request.method,
+      originHeader: request.headers.get('Origin') || '',
+      requestHost: urlObj.host,
+      requestProtocol: urlObj.protocol,
+    })
+  ) {
+    return jsonResponse({ error: 'Origin permintaan tidak diizinkan.' }, 403, { isHttps });
+  }
+
+  // Rate limit public unauthenticated auth submission endpoints
+  if (
+    request.method === 'POST' &&
+    (urlPath === '/api/auth/request-registration' || urlPath === '/api/auth/request-password-change')
+  ) {
+    const clientIp = request.headers.get('CF-Connecting-IP') || request.headers.get('X-Forwarded-For') || 'unknown';
+    const rl = checkPublicRateLimit(`${urlPath}:${clientIp}`, { maxRequests: 12, windowMs: 10 * 60 * 1000 });
+    if (!rl.allowed) {
+      return jsonResponse(
+        { error: 'Terlalu banyak permintaan dalam waktu singkat. Silakan coba lagi beberapa menit lagi.' },
+        429,
+        { isHttps }
+      );
+    }
+  }
+
   if (request.method === 'GET' && urlPath === '/api/config') {
-    return jsonResponse({
-      mode: sbUrl && sbPub ? 'supabase' : 'local',
-      supabaseUrl: sbUrl,
-      supabaseAnonKey: sbPub,
-    });
+    return jsonResponse(
+      {
+        mode: sbUrl && sbPub ? 'supabase' : 'local',
+        supabaseUrl: sbUrl,
+        supabaseAnonKey: sbPub,
+      },
+      200,
+      { isHttps }
+    );
   }
 
   if (!sbUrl || !sbSecret) {
     return jsonResponse(
       { error: 'SUPABASE_URL atau SUPABASE_SECRET_KEY belum dikonfigurasi di Cloudflare Worker Secrets.' },
-      503
+      503,
+      { isHttps }
     );
   }
 
@@ -97,22 +142,27 @@ async function handleApi(request, env, urlPath, ctx = null) {
 
   if (request.method === 'GET' && urlPath === '/api/supabase/health') {
     try {
+      const auth = await verifyCaller(request.headers.get('Authorization') || '', sbUrl, sbPub, sbSecret);
+      if (!auth.ok) return jsonResponse({ error: auth.error }, auth.status, { isHttps });
+
       const [authRes, specRes] = await Promise.all([
         fetch(`${sbUrl}/auth/v1/settings`, { headers: { apikey: sbPub || sbSecret } }),
         fetch(`${sbUrl}/rest/v1/`, { headers: { apikey: sbSecret } }),
       ]);
       const spec = specRes.ok ? await specRes.json() : {};
       const paths = Object.keys(spec.paths || {});
-      return jsonResponse({
-        ok: authRes.ok && specRes.ok,
-        supabaseUrl: sbUrl,
-        authReady: authRes.ok,
-        hasCloudStateTable: paths.includes('/istock_cloud_state'),
-        hasProfilesTable: paths.includes('/app_user_profiles'),
-        tables: paths.filter((p) => p !== '/'),
-      });
+      return jsonResponse(
+        {
+          ok: authRes.ok && specRes.ok,
+          authReady: authRes.ok,
+          hasCloudStateTable: paths.includes('/istock_cloud_state'),
+          hasProfilesTable: paths.includes('/app_user_profiles'),
+        },
+        200,
+        { isHttps }
+      );
     } catch (err) {
-      return jsonResponse({ ok: false, error: err.message }, 502);
+      return jsonResponse({ ok: false, error: err.message }, 502, { isHttps });
     }
   }
 
@@ -163,22 +213,28 @@ async function handleApi(request, env, urlPath, ctx = null) {
 
   if (request.method === 'POST' && urlPath === '/api/supabase/admin-update-user') {
     try {
+      // CRITICAL AUTH GUARD: Must be authenticated! Non-Master may ONLY update their own profile (no role/branch escalation).
+      const caller = await verifyCaller(request.headers.get('Authorization') || '', sbUrl, sbPub, sbSecret);
+      if (!caller.ok) return jsonResponse({ error: caller.error }, caller.status, { isHttps });
+      const callerIsMaster = caller.user.role === 'owner';
+
       const body = await request.json().catch(() => null);
       if (!body || typeof body !== 'object') {
-        return jsonResponse({ error: 'Invalid JSON body' }, 400);
+        return jsonResponse({ error: 'Invalid JSON body' }, 400, { isHttps });
       }
       const currentEmail = String(body.currentEmail || body.email || '').trim().toLowerCase();
       const nextEmail = String(body.email || currentEmail).trim().toLowerCase();
       const password = String(body.password || '').trim();
       const displayName = String(body.displayName || '').trim();
-      const role = body.role === 'owner' ? 'owner' : body.role === 'staff' ? 'staff' : undefined;
-      const storeIds = Array.isArray(body.storeIds) ? body.storeIds : undefined;
+      // Only Master can assign or modify role & storeIds
+      const role = callerIsMaster ? (body.role === 'owner' ? 'owner' : body.role === 'staff' ? 'staff' : undefined) : undefined;
+      const storeIds = callerIsMaster && Array.isArray(body.storeIds) ? body.storeIds : undefined;
 
       if (!currentEmail && !body.userId) {
-        return jsonResponse({ error: 'Email atau ID akun wajib disertakan.' }, 400);
+        return jsonResponse({ error: 'Email atau ID akun wajib disertakan.' }, 400, { isHttps });
       }
       if (password && password.length < 6) {
-        return jsonResponse({ error: 'Password baru minimal 6 karakter.' }, 400);
+        return jsonResponse({ error: 'Password baru minimal 6 karakter.' }, 400, { isHttps });
       }
 
       const adminHeaders = {
@@ -188,7 +244,16 @@ async function handleApi(request, env, urlPath, ctx = null) {
       };
 
       let targetId = '';
-      if (body.userId && /^[0-9a-f-]{36}$/i.test(String(body.userId))) {
+      if (!callerIsMaster) {
+        // Non-Master is strictly locked to updating their OWN authenticated Supabase Auth UUID
+        if (body.userId && String(body.userId) !== caller.user.id) {
+          return jsonResponse({ error: 'Anda hanya dapat mengubah profil akun Anda sendiri.' }, 403, { isHttps });
+        }
+        if (currentEmail && currentEmail !== caller.user.email) {
+          return jsonResponse({ error: 'Anda hanya dapat mengubah profil akun Anda sendiri.' }, 403, { isHttps });
+        }
+        targetId = caller.user.id;
+      } else if (body.userId && /^[0-9a-f-]{36}$/i.test(String(body.userId))) {
         targetId = String(body.userId);
       } else if (currentEmail) {
         const listRes = await fetch(`${sbUrl}/auth/v1/admin/users?page=1&per_page=200`, { headers: adminHeaders });
@@ -207,8 +272,11 @@ async function handleApi(request, env, urlPath, ctx = null) {
       if (storeIds) userMeta.store_ids = storeIds;
 
       if (!targetId) {
+        if (!callerIsMaster) {
+          return jsonResponse({ error: 'Hanya Master yang berwenang membuat akun baru.' }, 403, { isHttps });
+        }
         if (!nextEmail || !password) {
-          return jsonResponse({ ok: true, synced: false });
+          return jsonResponse({ ok: true, synced: false }, 200, { isHttps });
         }
         const createRes = await fetch(`${sbUrl}/auth/v1/admin/users`, {
           method: 'POST',
@@ -224,10 +292,11 @@ async function handleApi(request, env, urlPath, ctx = null) {
         if (!createRes.ok) {
           return jsonResponse(
             { error: created.msg || created.message || 'Gagal menyinkronkan akun ke server.' },
-            createRes.status
+            createRes.status,
+            { isHttps }
           );
         }
-        return jsonResponse({ ok: true, synced: true, id: created.id, email: created.email });
+        return jsonResponse({ ok: true, synced: true, id: created.id, email: created.email }, 200, { isHttps });
       }
 
       const updatePayload = { email_confirm: true };
@@ -244,46 +313,84 @@ async function handleApi(request, env, urlPath, ctx = null) {
       if (!updRes.ok) {
         return jsonResponse(
           { error: updated.msg || updated.message || 'Gagal memperbarui akun di server.' },
-          updRes.status
+          updRes.status,
+          { isHttps }
         );
       }
-      return jsonResponse({ ok: true, synced: true, id: updated.id, email: updated.email });
+      return jsonResponse({ ok: true, synced: true, id: updated.id, email: updated.email }, 200, { isHttps });
     } catch (err) {
-      return jsonResponse({ error: err.message }, 500);
+      return jsonResponse({ error: err.message }, 500, { isHttps });
     }
   }
 
-  return jsonResponse({ error: 'API route not found' }, 404);
+  return jsonResponse({ error: 'API route not found' }, 404, { isHttps });
 }
 
 export default {
   async fetch(request, env, ctx) {
     const url = new URL(request.url);
-    const urlPath = decodeURIComponent(url.pathname);
+    const isHttps = url.protocol === 'https:';
+    let urlPath = '/';
+    try {
+      urlPath = decodeURIComponent(url.pathname);
+    } catch {
+      return new Response('Bad Request', {
+        status: 400,
+        headers: buildSecurityHeaders({ isHttps }),
+      });
+    }
+
+    // Serve explicit robots.txt & RFC 9116 security.txt for crawler & abuse-scanner clarity
+    if (request.method === 'GET' && urlPath === '/robots.txt') {
+      return new Response(ROBOTS_TXT_BODY, {
+        status: 200,
+        headers: {
+          'Content-Type': 'text/plain; charset=utf-8',
+          'Cache-Control': 'public, max-age=3600',
+          ...buildSecurityHeaders({ isHttps }),
+        },
+      });
+    }
+    if (request.method === 'GET' && urlPath === '/.well-known/security.txt') {
+      return new Response(buildSecurityTxtBody(url.host), {
+        status: 200,
+        headers: {
+          'Content-Type': 'text/plain; charset=utf-8',
+          'Cache-Control': 'public, max-age=3600',
+          ...buildSecurityHeaders({ isHttps }),
+        },
+      });
+    }
 
     if (urlPath === '/api/config' || urlPath.startsWith('/api/supabase/') || urlPath.startsWith('/api/auth/')) {
       return handleApi(request, env, urlPath, ctx);
     }
 
-    // Block dotfiles if ever requested
-    const baseName = urlPath.split('/').pop() || '';
-    if (baseName.startsWith('.')) {
-      return new Response('Forbidden', { status: 403 });
+    // Block sensitive paths (.env, dotfiles, *.sql, /supabase/*, server files, path traversal)
+    if (isForbiddenStaticPath(urlPath)) {
+      return new Response('Forbidden', {
+        status: 403,
+        headers: buildSecurityHeaders({ isHttps }),
+      });
     }
 
     if (env.ASSETS) {
+      const baseName = urlPath.split('/').pop() || '';
       let res = await env.ASSETS.fetch(request);
       if (res.status === 404 && request.method === 'GET' && !baseName.includes('.')) {
         res = await env.ASSETS.fetch(new Request(new URL('/index.html', url), request));
       }
+      const headers = new Headers(res.headers);
+      applySecurityHeaders(headers, { isHttps });
       if (/\.(js|mjs|css|html)$/i.test(baseName) || !baseName.includes('.')) {
-        const headers = new Headers(res.headers);
         headers.set('Cache-Control', 'no-store, no-cache, must-revalidate, max-age=0');
-        return new Response(res.body, { status: res.status, statusText: res.statusText, headers });
       }
-      return res;
+      return new Response(res.body, { status: res.status, statusText: res.statusText, headers });
     }
 
-    return new Response('Assets binding not configured', { status: 500 });
+    return new Response('Assets binding not configured', {
+      status: 500,
+      headers: buildSecurityHeaders({ isHttps }),
+    });
   },
 };

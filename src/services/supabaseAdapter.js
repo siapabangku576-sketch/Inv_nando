@@ -134,7 +134,7 @@ export class SupabaseAdapter {
     let hasCloudStateTable = false;
     let hasProfilesTable = false;
     try {
-      const localRes = await fetch('/api/supabase/health');
+      const localRes = await fetch('/api/supabase/health', { headers: this._bridgeHeaders() });
       if (localRes.ok) {
         const info = await localRes.json();
         hasCloudStateTable = Boolean(info.hasCloudStateTable);

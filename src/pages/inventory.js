@@ -8,6 +8,7 @@ import {
   generateId,
   maskIMEI,
   parseIDR,
+  sanitizeImageDataUrl,
   todayWIB,
   validateIMEI,
 } from '../utils/format.js';
@@ -238,11 +239,12 @@ function renderReceiveScreen(container, ctx) {
                       const isUnsold = UNSOLD_UNIT_STATUSES.includes(u.status);
                       return `<tr>
                         <td>
-                          ${
-                            u.photoDataUrl
-                              ? `<img class="unit-thumb" src="${u.photoDataUrl}" alt="${escapeHTML(u.modelName)}" />`
-                              : `<div class="unit-thumb">${icon('smartphone', 18)}</div>`
-                          }
+                          ${(() => {
+                            const safePhoto = sanitizeImageDataUrl(u.photoDataUrl);
+                            return safePhoto
+                              ? `<img class="unit-thumb" src="${safePhoto}" alt="${escapeHTML(u.modelName)}" />`
+                              : `<div class="unit-thumb">${icon('smartphone', 18)}</div>`;
+                          })()}
                         </td>
                         <td style="white-space:nowrap;">${formatDateID(u.receivedDate)}</td>
                         <td>
@@ -480,11 +482,12 @@ function renderUnitListTab(container, ctx) {
                       const isUnsold = UNSOLD_UNIT_STATUSES.includes(u.status);
                       return `<tr>
                         <td>
-                          ${
-                            u.photoDataUrl
-                              ? `<img class="unit-thumb" src="${u.photoDataUrl}" alt="${escapeHTML(u.modelName)}" />`
-                              : `<div class="unit-thumb">${icon('smartphone', 18)}</div>`
-                          }
+                          ${(() => {
+                            const safePhoto = sanitizeImageDataUrl(u.photoDataUrl);
+                            return safePhoto
+                              ? `<img class="unit-thumb" src="${safePhoto}" alt="${escapeHTML(u.modelName)}" />`
+                              : `<div class="unit-thumb">${icon('smartphone', 18)}</div>`;
+                          })()}
                         </td>
                         <td>${formatDateID(u.receivedDate)}</td>
                         <td>
@@ -639,11 +642,12 @@ function openUnitDetailModal(unitId, engine) {
     title: `Detail Unit — ${u.modelName} ${u.storage}`,
     bodyHTML: `
       <div style="display:flex;gap:16px;align-items:flex-start;margin-bottom:16px;flex-wrap:wrap;">
-        ${
-          u.photoDataUrl
-            ? `<img src="${u.photoDataUrl}" alt="${escapeHTML(u.modelName)}" style="width:110px;height:110px;object-fit:cover;border-radius:12px;border:1px solid var(--border);" />`
-            : `<div style="width:110px;height:110px;border-radius:12px;border:1px solid var(--border);background:var(--surface-subtle);display:flex;align-items:center;justify-content:center;color:var(--muted);">${icon('smartphone', 32)}</div>`
-        }
+        ${(() => {
+          const safePhoto = sanitizeImageDataUrl(u.photoDataUrl);
+          return safePhoto
+            ? `<img src="${safePhoto}" alt="${escapeHTML(u.modelName)}" style="width:110px;height:110px;object-fit:cover;border-radius:12px;border:1px solid var(--border);" />`
+            : `<div style="width:110px;height:110px;border-radius:12px;border:1px solid var(--border);background:var(--surface-subtle);display:flex;align-items:center;justify-content:center;color:var(--muted);">${icon('smartphone', 32)}</div>`;
+        })()}
         <div style="flex:1;min-width:220px;">
           <div style="margin-bottom:8px;">${unitStatusBadge(u.status)}</div>
           <h3 style="margin-bottom:4px;">${escapeHTML(u.modelName)} · ${escapeHTML(u.storage)} · ${escapeHTML(u.color)}</h3>
@@ -1098,10 +1102,16 @@ function openReceiveUnitModal(engine, navigate) {
         if (!file) return;
         try {
           uploadedPhoto = await processPhotoFile(file);
+          const safeUploaded = sanitizeImageDataUrl(uploadedPhoto);
+          if (!safeUploaded) {
+            showToast('Format foto tidak valid. Gunakan JPG, PNG, atau WebP.', 'error');
+            return;
+          }
+          uploadedPhoto = safeUploaded;
           const preview = panel.querySelector('#rcv-photo-preview');
           preview.style.display = 'flex';
           preview.innerHTML = `
-            <img src="${uploadedPhoto}" alt="Preview" />
+            <img src="${safeUploaded}" alt="Preview" />
             <div>
               <div style="font-weight:600;font-size:13px;">${escapeHTML(file.name)}</div>
               <button type="button" class="btn btn-ghost btn-sm" id="rcv-clear-photo">Hapus Foto</button>

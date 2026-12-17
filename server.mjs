@@ -3,8 +3,16 @@ import http from 'node:http';
 import fs from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { handleApprovalApi, verifyMaster } from './cloudflare/approvalHandler.js';
+import { handleApprovalApi, verifyCaller, verifyMaster } from './cloudflare/approvalHandler.js';
 import { handleBackupSyncApi } from './cloudflare/backupHandler.js';
+import {
+  buildSecurityHeaders,
+  buildSecurityTxtBody,
+  checkPublicRateLimit,
+  isAllowedRequestOrigin,
+  isForbiddenStaticPath,
+  ROBOTS_TXT_BODY,
+} from './cloudflare/security.js';
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const PORT = Number(process.env.PORT || 4173);
@@ -51,6 +59,7 @@ function sendJson(res, status, data) {
   res.writeHead(status, {
     'Content-Type': 'application/json; charset=utf-8',
     'Cache-Control': 'no-store',
+    ...buildSecurityHeaders({ isHttps: false, isApi: true }),
   });
   res.end(JSON.stringify(data));
 }
@@ -74,6 +83,28 @@ function readBody(req) {
 }
 
 async function handleApi(req, res, urlPath) {
+  if (
+    !isAllowedRequestOrigin({
+      method: req.method,
+      originHeader: req.headers.origin || '',
+      requestHost: req.headers.host || `127.0.0.1:${PORT}`,
+      requestProtocol: 'http:',
+    })
+  ) {
+    return sendJson(res, 403, { error: 'Origin permintaan tidak diizinkan.' });
+  }
+
+  if (
+    req.method === 'POST' &&
+    (urlPath === '/api/auth/request-registration' || urlPath === '/api/auth/request-password-change')
+  ) {
+    const clientIp = req.socket?.remoteAddress || 'local';
+    const rl = checkPublicRateLimit(`${urlPath}:${clientIp}`, { maxRequests: 12, windowMs: 10 * 60 * 1000 });
+    if (!rl.allowed) {
+      return sendJson(res, 429, { error: 'Terlalu banyak permintaan dalam waktu singkat. Coba lagi sebentar.' });
+    }
+  }
+
   if (req.method === 'GET' && urlPath === '/api/config') {
     return sendJson(res, 200, {
       mode: SB_URL && SB_PUB ? 'supabase' : 'local',
@@ -136,9 +167,12 @@ async function handleApi(req, res, urlPath) {
     }
   }
 
-  // 1. Health & Schema check (uses secret key server-side only to inspect available tables)
+  // 1. Health & Schema check (authenticated callers only; never leak internal schema publicly)
   if (req.method === 'GET' && urlPath === '/api/supabase/health') {
     try {
+      const auth = await verifyCaller(req.headers.authorization || '', SB_URL, SB_PUB, SB_SECRET);
+      if (!auth.ok) return sendJson(res, auth.status, { error: auth.error });
+
       const [authRes, specRes] = await Promise.all([
         fetch(`${SB_URL}/auth/v1/settings`, { headers: { apikey: SB_PUB || SB_SECRET } }),
         fetch(`${SB_URL}/rest/v1/`, { headers: { apikey: SB_SECRET } }),
@@ -147,11 +181,9 @@ async function handleApi(req, res, urlPath) {
       const paths = Object.keys(spec.paths || {});
       return sendJson(res, 200, {
         ok: authRes.ok && specRes.ok,
-        supabaseUrl: SB_URL,
         authReady: authRes.ok,
         hasCloudStateTable: paths.includes('/istock_cloud_state'),
         hasProfilesTable: paths.includes('/app_user_profiles'),
-        tables: paths.filter((p) => p !== '/'),
       });
     } catch (err) {
       return sendJson(res, 502, { ok: false, error: err.message });
@@ -203,13 +235,17 @@ async function handleApi(req, res, urlPath) {
   // 3. Update existing user's display name, email, role, or password in Supabase Auth (server-side only!)
   if (req.method === 'POST' && urlPath === '/api/supabase/admin-update-user') {
     try {
+      const caller = await verifyCaller(req.headers.authorization || '', SB_URL, SB_PUB, SB_SECRET);
+      if (!caller.ok) return sendJson(res, caller.status, { error: caller.error });
+      const callerIsMaster = caller.user.role === 'owner';
+
       const body = await readBody(req);
       const currentEmail = String(body.currentEmail || body.email || '').trim().toLowerCase();
       const nextEmail = String(body.email || currentEmail).trim().toLowerCase();
       const password = String(body.password || '').trim();
       const displayName = String(body.displayName || '').trim();
-      const role = body.role === 'owner' ? 'owner' : body.role === 'staff' ? 'staff' : undefined;
-      const storeIds = Array.isArray(body.storeIds) ? body.storeIds : undefined;
+      const role = callerIsMaster ? (body.role === 'owner' ? 'owner' : body.role === 'staff' ? 'staff' : undefined) : undefined;
+      const storeIds = callerIsMaster && Array.isArray(body.storeIds) ? body.storeIds : undefined;
 
       if (!currentEmail && !body.userId) {
         return sendJson(res, 400, { error: 'Email atau ID akun wajib disertakan.' });
@@ -225,7 +261,15 @@ async function handleApi(req, res, urlPath) {
       };
 
       let targetId = '';
-      if (body.userId && /^[0-9a-f-]{36}$/i.test(String(body.userId))) {
+      if (!callerIsMaster) {
+        if (body.userId && String(body.userId) !== caller.user.id) {
+          return sendJson(res, 403, { error: 'Anda hanya dapat mengubah profil akun Anda sendiri.' });
+        }
+        if (currentEmail && currentEmail !== caller.user.email) {
+          return sendJson(res, 403, { error: 'Anda hanya dapat mengubah profil akun Anda sendiri.' });
+        }
+        targetId = caller.user.id;
+      } else if (body.userId && /^[0-9a-f-]{36}$/i.test(String(body.userId))) {
         targetId = String(body.userId);
       } else if (currentEmail) {
         const listRes = await fetch(`${SB_URL}/auth/v1/admin/users?page=1&per_page=200`, { headers: adminHeaders });
@@ -244,6 +288,9 @@ async function handleApi(req, res, urlPath) {
       if (storeIds) userMeta.store_ids = storeIds;
 
       if (!targetId) {
+        if (!callerIsMaster) {
+          return sendJson(res, 403, { error: 'Hanya Master yang berwenang membuat akun baru.' });
+        }
         if (!nextEmail || !password) {
           return sendJson(res, 200, { ok: true, synced: false });
         }
@@ -292,16 +339,41 @@ async function handleApi(req, res, urlPath) {
 }
 
 const server = http.createServer((req, res) => {
-  const urlPath = decodeURIComponent((req.url || '/').split('?')[0]);
+  let urlPath = '/';
+  try {
+    urlPath = decodeURIComponent((req.url || '/').split('?')[0]);
+  } catch {
+    res.writeHead(400, buildSecurityHeaders({ isHttps: false }));
+    res.end('Bad Request');
+    return;
+  }
+
+  if (req.method === 'GET' && urlPath === '/robots.txt') {
+    res.writeHead(200, {
+      'Content-Type': 'text/plain; charset=utf-8',
+      ...buildSecurityHeaders({ isHttps: false }),
+    });
+    res.end(ROBOTS_TXT_BODY);
+    return;
+  }
+
+  if (req.method === 'GET' && urlPath === '/.well-known/security.txt') {
+    res.writeHead(200, {
+      'Content-Type': 'text/plain; charset=utf-8',
+      ...buildSecurityHeaders({ isHttps: false }),
+    });
+    res.end(buildSecurityTxtBody(req.headers.host || `127.0.0.1:${PORT}`));
+    return;
+  }
 
   if (urlPath === '/api/config' || urlPath.startsWith('/api/supabase/') || urlPath.startsWith('/api/auth/')) {
     handleApi(req, res, urlPath).catch((err) => sendJson(res, 500, { error: err.message }));
     return;
   }
 
-  // Block sensitive dotfiles (.env, .gitignore) from being served statically!
-  if (path.basename(urlPath).startsWith('.')) {
-    res.writeHead(403);
+  // Block sensitive dotfiles, *.sql, /supabase/*, server files & path traversal!
+  if (isForbiddenStaticPath(urlPath)) {
+    res.writeHead(403, buildSecurityHeaders({ isHttps: false }));
     res.end('Forbidden');
     return;
   }
@@ -310,7 +382,7 @@ const server = http.createServer((req, res) => {
 
   // Prevent path traversal
   if (!filePath.startsWith(__dirname)) {
-    res.writeHead(403);
+    res.writeHead(403, buildSecurityHeaders({ isHttps: false }));
     res.end('Forbidden');
     return;
   }
@@ -320,7 +392,7 @@ const server = http.createServer((req, res) => {
   }
 
   if (!fs.existsSync(filePath)) {
-    res.writeHead(404);
+    res.writeHead(404, buildSecurityHeaders({ isHttps: false }));
     res.end('Not Found');
     return;
   }
@@ -331,6 +403,7 @@ const server = http.createServer((req, res) => {
     'Cache-Control': 'no-store, no-cache, must-revalidate, max-age=0',
     Pragma: 'no-cache',
     Expires: '0',
+    ...buildSecurityHeaders({ isHttps: false }),
   });
   fs.createReadStream(filePath).pipe(res);
 });

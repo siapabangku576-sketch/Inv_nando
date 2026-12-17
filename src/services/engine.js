@@ -5,7 +5,7 @@
 // All financial balances & reports derive from balanced double-entry journals.
 // ============================================================================
 
-import { addDays, generateId, hashPassword, todayWIB, validateIMEI } from '../utils/format.js';
+import { addDays, generateId, hashPassword, sanitizeImageDataUrl, todayWIB, validateIMEI } from '../utils/format.js';
 
 export const COA_CODES = {
   INVENTORY: '1200',
@@ -1321,7 +1321,7 @@ export class IStockEngine {
       batteryHealth: bh,
       serialNumber: String(serialNumber || '').trim(),
       description: String(description || '').trim(),
-      photoDataUrl: photoDataUrl || '',
+      photoDataUrl: sanitizeImageDataUrl(photoDataUrl),
       status: resolvedStatus,
       idempotencyKey,
       createdBy: this.getCurrentUser()?.id || null,
@@ -1428,7 +1428,7 @@ export class IStockEngine {
       if (bh !== null && (bh < 0 || bh > 100)) throw new Error('Battery health harus 0–100%');
       unit.batteryHealth = bh;
     }
-    if (patch.photoDataUrl !== undefined) unit.photoDataUrl = patch.photoDataUrl;
+    if (patch.photoDataUrl !== undefined) unit.photoDataUrl = sanitizeImageDataUrl(patch.photoDataUrl);
 
     // Allow editing financial purchase fields for regular purchased units (Master only, not barter trade-in units)
     const finChanged =
@@ -1731,7 +1731,7 @@ export class IStockEngine {
         batteryHealth: tradeInBH,
         serialNumber: String(tradeIn.serialNumber || '').trim(),
         description: String(tradeIn.description || `Unit masuk dari barter ${saleNumber}`).trim(),
-        photoDataUrl: tradeIn.photoDataUrl || '',
+        photoDataUrl: sanitizeImageDataUrl(tradeIn.photoDataUrl),
         status: tradeInStatus,
         sourceSaleId: saleId,
         createdBy: this.getCurrentUser()?.id || null,

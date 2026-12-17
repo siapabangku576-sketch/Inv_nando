@@ -31,6 +31,6 @@ function copySafe(srcRel, destRel = srcRel) {
 copySafe('index.html');
 copySafe('assets');
 copySafe('src');
-copySafe('supabase/SETUP_ALL_IN_ONE.sql');
+// NOTE: supabase/*.sql is intentionally NOT copied to ./dist so database schemas are never publicly exposed!
 
-console.log('Cloudflare static bundle ready at ./dist (index.html, assets/, src/, supabase/SETUP_ALL_IN_ONE.sql)');
+console.log('Cloudflare static bundle ready at ./dist (index.html, assets/, src/)');

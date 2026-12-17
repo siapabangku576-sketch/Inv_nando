@@ -6,7 +6,7 @@
   "scripts": {
     "start": "node server.mjs",
     "dev": "node server.mjs",
-    "test": "node --test tests/engine.test.mjs tests/syncLocks.test.mjs",
+    "test": "node --test tests/engine.test.mjs tests/syncLocks.test.mjs tests/security.test.mjs",
     "build:cf": "node scripts/build-cf.mjs",
     "deploy:cf": "node scripts/build-cf.mjs && npx wrangler deploy"
   }

@@ -99,7 +99,7 @@ export function renderLoginPage(root, engine) {
             <div class="brand-mark auth-brand-mark">iS</div>
             <div>
               <div class="auth-brand-title">${escapeHTML(cleanBizName)}</div>
-              <div class="auth-brand-sub">iPhone Store Management System</div>
+              <div class="auth-brand-sub">Portal Internal Inventori &amp; Pembukuan Toko</div>
             </div>
           </div>
 
@@ -206,10 +206,10 @@ export function renderLoginPage(root, engine) {
 
                   <form id="login-form" class="auth-form">
                     <div class="form-field">
-                      <label for="login-email">Email Akun <span class="req">*</span></label>
+                      <label for="login-email">Email Akun Internal Toko <span class="req">*</span></label>
                       <div class="auth-input-wrap">
                         <span class="auth-input-icon">${icon('mail', 16)}</span>
-                        <input class="input auth-input" type="email" name="email" id="login-email" placeholder="nama@toko.id" autocomplete="username" required />
+                        <input class="input auth-input" type="email" name="email" id="login-email" placeholder="staff@toko-anda.id" autocomplete="username" required />
                       </div>
                     </div>
                     <div class="form-field">
@@ -224,7 +224,7 @@ export function renderLoginPage(root, engine) {
                     </div>
                     <div style="display:flex;justify-content:flex-end;margin:-6px 0 4px;">
                       <button type="button" id="btn-forgot-password" style="border:none;background:transparent;color:var(--primary);font:inherit;font-size:12px;font-weight:600;cursor:pointer;padding:2px 0;">
-                        ${requirePasswordApproval ? 'Lupa password? Ajukan Ganti Password' : 'Lupa password? Atur ulang'}
+                        Lupa password? Ajukan Ganti Password
                       </button>
                     </div>
                     <button type="submit" class="btn btn-primary auth-submit" id="login-submit-btn">
@@ -289,6 +289,9 @@ export function renderLoginPage(root, engine) {
             <span>·</span>
             <button type="button" id="btn-clear-browser-cache" style="border:none;background:transparent;color:var(--primary);font:inherit;font-weight:600;cursor:pointer;padding:0;text-decoration:underline;">Bersihkan Cache</button>
           </div>
+          <div style="margin-top:8px;font-size:11px;color:var(--muted);text-align:center;line-height:1.45;max-width:400px;">
+            Portal internal operasional &amp; pembukuan toko ritel independen. Tidak berafiliasi dengan Apple Inc. dan tidak meminta akun Apple ID / iCloud.
+          </div>
         </div>
       </section>
     </div>
@@ -301,22 +304,18 @@ export function renderLoginPage(root, engine) {
 
   root.querySelector('#btn-forgot-password')?.addEventListener('click', () => {
     const prefillEmail = root.querySelector('#login-email')?.value || '';
-    const needApproval = Boolean(appStore.approvalPolicy?.requirePasswordApproval);
+    // Unauthenticated password resets from the login screen ALWAYS go through Master approval for account security
     openModal({
-      title: needApproval ? 'Ajukan Ganti Password (Persetujuan Master)' : 'Atur Ulang Password Akun',
+      title: 'Ajukan Ganti Password (Persetujuan Master)',
       size: 'sm',
       bodyHTML: `
-        ${
-          needApproval
-            ? `<div style="margin-bottom:12px;padding:10px 12px;border-radius:9px;background:#EFF6FF;border:1px solid #BFDBFE;color:#1E40AF;font-size:12px;line-height:1.45;">
-                <strong>Persetujuan Master Aktif:</strong> Pengajuan ganti password akan masuk ke antrean Master. Password baru aktif setelah disetujui oleh Master.
-              </div>`
-            : ''
-        }
+        <div style="margin-bottom:12px;padding:10px 12px;border-radius:9px;background:#EFF6FF;border:1px solid #BFDBFE;color:#1E40AF;font-size:12px;line-height:1.45;">
+          <strong>Keamanan Akun:</strong> Demi melindungi akun dari pengambilalihan, pengajuan ganti password dari halaman login wajib disetujui oleh Master di menu Pengaturan sebelum aktif.
+        </div>
         <form id="forgot-pass-form" class="form-grid">
           <div class="form-field full">
             <label>Email Akun Terdaftar <span class="req">*</span></label>
-            <input class="input" type="email" name="email" value="${escapeHTML(prefillEmail)}" placeholder="nama@email.com" required />
+            <input class="input" type="email" name="email" value="${escapeHTML(prefillEmail)}" placeholder="staff@toko-anda.id" required />
           </div>
           <div class="form-field full">
             <label>Password Baru (min. 6 karakter) <span class="req">*</span></label>
@@ -326,20 +325,16 @@ export function renderLoginPage(root, engine) {
             <label>Konfirmasi Password Baru <span class="req">*</span></label>
             <input class="input" type="password" name="confirmPassword" minlength="6" placeholder="Ulangi password baru" required autocomplete="new-password" />
           </div>
-          ${
-            needApproval
-              ? `<div class="form-field full">
-                  <label>Alasan / Catatan untuk Master (opsional)</label>
-                  <input class="input" name="reason" maxlength="200" placeholder="Contoh: Lupa password akun cabang" />
-                </div>`
-              : ''
-          }
+          <div class="form-field full">
+            <label>Alasan / Catatan untuk Master (opsional)</label>
+            <input class="input" name="reason" maxlength="200" placeholder="Contoh: Lupa password akun cabang" />
+          </div>
         </form>
       `,
       footerHTML: `
         <button type="button" class="btn btn-secondary" data-modal-close>Batal</button>
         <button type="submit" form="forgot-pass-form" class="btn btn-primary" id="forgot-pass-submit">
-          ${needApproval ? 'Kirim Pengajuan ke Master' : 'Simpan Password Baru'}
+          Kirim Pengajuan ke Master
         </button>
       `,
       onMount: (panel) => {
