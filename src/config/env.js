@@ -22,30 +22,37 @@ let serverConfigLoaded = false;
 
 export async function initEnvConfig() {
   if (typeof window === 'undefined' || typeof fetch !== 'function') return getEnvConfig();
-  try {
-    const res = await fetch('/api/config', { cache: 'no-store' });
-    if (res.ok) {
-      const cfg = await res.json();
-      if (cfg && typeof cfg === 'object') {
-        serverConfigLoaded = true;
-        serverDefaults = {
-          ...serverDefaults,
-          mode: cfg.mode === 'supabase' && cfg.supabaseUrl && cfg.supabaseAnonKey ? 'supabase' : 'local',
-          supabaseUrl: normalizeSupabaseUrl(cfg.supabaseUrl || ''),
-          supabaseAnonKey: String(cfg.supabaseAnonKey || '').trim(),
-        };
-        // Keep browser env cache aligned with active server config so stale local overrides never break login
-        try {
-          if (typeof localStorage !== 'undefined' && serverDefaults.mode === 'supabase') {
-            localStorage.removeItem(ENV_STORAGE_KEY);
+  for (let attempt = 1; attempt <= 3; attempt++) {
+    try {
+      const res = await fetch('/api/config', { cache: 'no-store' });
+      if (res.ok) {
+        const cfg = await res.json();
+        if (cfg && typeof cfg === 'object') {
+          serverConfigLoaded = true;
+          serverDefaults = {
+            ...serverDefaults,
+            mode: cfg.mode === 'supabase' && cfg.supabaseUrl && cfg.supabaseAnonKey ? 'supabase' : 'local',
+            supabaseUrl: normalizeSupabaseUrl(cfg.supabaseUrl || ''),
+            supabaseAnonKey: String(cfg.supabaseAnonKey || '').trim(),
+          };
+          // Keep browser env cache aligned with active server config so stale local overrides never break login
+          try {
+            if (typeof localStorage !== 'undefined' && serverDefaults.mode === 'supabase') {
+              localStorage.removeItem(ENV_STORAGE_KEY);
+            }
+          } catch {
+            // ignore
           }
-        } catch {
-          // ignore
+          return getEnvConfig();
         }
       }
+      if (res.status === 404) break;
+    } catch {
+      // retry transient mobile network blips
     }
-  } catch {
-    // Offline or static file host without local config bridge
+    if (attempt < 3) {
+      await new Promise((r) => setTimeout(r, 400 * attempt));
+    }
   }
   return getEnvConfig();
 }

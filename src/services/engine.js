@@ -312,7 +312,17 @@ export class IStockEngine {
     } else {
       user.displayName = displayName || user.displayName;
       user.role = resolvedRole;
-      if (resolvedRole !== 'owner' && storeIds.length > 0) user.storeIds = [...storeIds];
+      if (resolvedRole === 'owner') {
+        user.storeIds = [];
+      } else if (storeIds.length > 0) {
+        const validStoreSet = new Set((this.state.stores || []).map((s) => s.id));
+        const incomingValid = storeIds.some((sid) => validStoreSet.has(sid));
+        const existingValid = Array.isArray(user.storeIds) && user.storeIds.some((sid) => validStoreSet.has(sid));
+        if (incomingValid || !existingValid) {
+          user.storeIds = [...storeIds];
+        }
+      }
+      user.isActive = true;
       if (password && String(password).length >= 6) {
         const salt = generateId('slt');
         user.passwordSalt = salt;

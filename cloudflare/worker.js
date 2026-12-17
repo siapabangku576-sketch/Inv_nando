@@ -202,10 +202,28 @@ async function handleApi(request, env, urlPath, ctx = null) {
       if (!r.ok) {
         return jsonResponse(
           { error: json.msg || json.message || json.error_description || `Gagal membuat akun Supabase (${r.status})` },
-          r.status
+          r.status,
+          { isHttps }
         );
       }
-      return jsonResponse({ ok: true, id: json.id, email: json.email });
+      await fetch(`${sbUrl}/rest/v1/app_user_profiles?on_conflict=id`, {
+        method: 'POST',
+        headers: {
+          apikey: sbSecret,
+          Authorization: `Bearer ${sbSecret}`,
+          'Content-Type': 'application/json',
+          Prefer: 'resolution=merge-duplicates,return=minimal',
+        },
+        body: JSON.stringify({
+          id: json.id,
+          email,
+          display_name: displayName,
+          role,
+          assigned_store_ids: role === 'owner' ? [] : storeIds,
+          is_active: true,
+        }),
+      }).catch(() => {});
+      return jsonResponse({ ok: true, id: json.id, email: json.email }, 200, { isHttps });
     } catch (err) {
       return jsonResponse({ error: err.message }, 500);
     }
@@ -296,6 +314,18 @@ async function handleApi(request, env, urlPath, ctx = null) {
             { isHttps }
           );
         }
+        await fetch(`${sbUrl}/rest/v1/app_user_profiles?on_conflict=id`, {
+          method: 'POST',
+          headers: { ...adminHeaders, Prefer: 'resolution=merge-duplicates,return=minimal' },
+          body: JSON.stringify({
+            id: created.id,
+            email: created.email || nextEmail,
+            display_name: displayName || nextEmail.split('@')[0],
+            role: role || 'staff',
+            assigned_store_ids: role === 'owner' ? [] : storeIds || [],
+            is_active: true,
+          }),
+        }).catch(() => {});
         return jsonResponse({ ok: true, synced: true, id: created.id, email: created.email }, 200, { isHttps });
       }
 
@@ -316,6 +346,18 @@ async function handleApi(request, env, urlPath, ctx = null) {
           updRes.status,
           { isHttps }
         );
+      }
+      const profilePatch = {};
+      if (nextEmail) profilePatch.email = nextEmail;
+      if (displayName) profilePatch.display_name = displayName;
+      if (role) profilePatch.role = role;
+      if (storeIds) profilePatch.assigned_store_ids = role === 'owner' ? [] : storeIds;
+      if (Object.keys(profilePatch).length > 0) {
+        await fetch(`${sbUrl}/rest/v1/app_user_profiles?id=eq.${encodeURIComponent(targetId)}`, {
+          method: 'PATCH',
+          headers: adminHeaders,
+          body: JSON.stringify(profilePatch),
+        }).catch(() => {});
       }
       return jsonResponse({ ok: true, synced: true, id: updated.id, email: updated.email }, 200, { isHttps });
     } catch (err) {

@@ -134,7 +134,10 @@ export class SupabaseAdapter {
     let hasCloudStateTable = false;
     let hasProfilesTable = false;
     try {
-      const localRes = await fetch('/api/supabase/health', { headers: this._bridgeHeaders() });
+      const localRes = await fetch('/api/supabase/health', {
+        cache: 'no-store',
+        headers: this._bridgeHeaders(),
+      });
       if (localRes.ok) {
         const info = await localRes.json();
         hasCloudStateTable = Boolean(info.hasCloudStateTable);
@@ -441,6 +444,7 @@ export class SupabaseAdapter {
       const doBridgePush = async (retried = false) => {
         const res = await fetch('/api/supabase/sync-push', {
           method: 'POST',
+          cache: 'no-store',
           headers: this._bridgeHeaders(),
           body: JSON.stringify({
             state,
@@ -572,6 +576,7 @@ export class SupabaseAdapter {
   async _bridgeRequest(url, { method = 'GET', body = null, _retried = false } = {}) {
     const res = await fetch(url, {
       method,
+      cache: 'no-store',
       headers: this._bridgeHeaders(),
       body: body !== null ? JSON.stringify(body) : undefined,
     });

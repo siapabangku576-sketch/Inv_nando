@@ -87,6 +87,7 @@ export function renderLoginPage(root, engine) {
   }
 
   const cleanBizName = String(engine.state.business.name || 'iStock Indonesia').replace(/\s*\(Demo\)\s*/gi, '').trim() || engine.state.business.name;
+  const hasHydratedData = Boolean(appStore._cloudHydrated) && (engine.state.inventoryUnits.length > 0 || engine.state.sales.length > 0);
   const activeStockCount = engine.state.inventoryUnits.filter((u) => UNSOLD_UNIT_STATUSES.includes(u.status)).length;
   const totalImeiCount = engine.state.inventoryUnits.reduce((sum, u) => sum + 1 + (u.imei2 ? 1 : 0), 0);
   const activeSalesCount = engine.state.sales.filter((s) => s.status === 'ACTIVE').length;
@@ -151,20 +152,37 @@ export function renderLoginPage(root, engine) {
         </div>
 
         <div class="auth-hero-bottom">
-          <div class="auth-stats-strip">
-            <div class="auth-stat-item">
-              <div class="auth-stat-val num">${activeStockCount.toLocaleString('id-ID')}</div>
-              <div class="auth-stat-lbl">Unit Aktif</div>
-            </div>
-            <div class="auth-stat-item">
-              <div class="auth-stat-val num">${totalImeiCount.toLocaleString('id-ID')}</div>
-              <div class="auth-stat-lbl">IMEI Tercatat</div>
-            </div>
-            <div class="auth-stat-item">
-              <div class="auth-stat-val num">${activeSalesCount.toLocaleString('id-ID')}</div>
-              <div class="auth-stat-lbl">Transaksi Aktif</div>
-            </div>
-          </div>
+          ${
+            hasHydratedData
+              ? `<div class="auth-stats-strip">
+                  <div class="auth-stat-item">
+                    <div class="auth-stat-val num">${activeStockCount.toLocaleString('id-ID')}</div>
+                    <div class="auth-stat-lbl">Unit Aktif</div>
+                  </div>
+                  <div class="auth-stat-item">
+                    <div class="auth-stat-val num">${totalImeiCount.toLocaleString('id-ID')}</div>
+                    <div class="auth-stat-lbl">IMEI Tercatat</div>
+                  </div>
+                  <div class="auth-stat-item">
+                    <div class="auth-stat-val num">${activeSalesCount.toLocaleString('id-ID')}</div>
+                    <div class="auth-stat-lbl">Transaksi Aktif</div>
+                  </div>
+                </div>`
+              : `<div class="auth-stats-strip">
+                  <div class="auth-stat-item">
+                    <div class="auth-stat-val" style="font-size:15px;">Supabase Cloud</div>
+                    <div class="auth-stat-lbl">Database Terpusat Real-Time</div>
+                  </div>
+                  <div class="auth-stat-item">
+                    <div class="auth-stat-val" style="font-size:15px;">Auto-Sync</div>
+                    <div class="auth-stat-lbl">Otomatis Termuat Setelah Login</div>
+                  </div>
+                  <div class="auth-stat-item">
+                    <div class="auth-stat-val" style="font-size:15px;">Anti-Wipe</div>
+                    <div class="auth-stat-lbl">Terlindungi Backup Harian</div>
+                  </div>
+                </div>`
+          }
         </div>
       </section>
 

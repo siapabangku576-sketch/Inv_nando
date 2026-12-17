@@ -430,6 +430,13 @@ function renderApp() {
               </div>`
             : ''
         }
+        ${
+          !isMaster && accessibleStores.length === 0 && engine.state.stores.some((s) => s.isActive)
+            ? `<div style="margin-bottom:14px;padding:12px 16px;border-radius:10px;border:1px solid #FECACA;background:#FEF2F2;color:#991B1B;font-size:13px;line-height:1.5;">
+                <strong>Cabang Akun Belum Ditugaskan:</strong> Akun Anda belum memiliki akses ke cabang aktif yang ada di database (atau cabang lama akun Anda sudah diganti). Minta <strong>Master / Owner</strong> untuk menetapkan cabang Anda di menu <strong>Pengaturan → Akun &amp; Hak Akses</strong> agar stok dan transaksi cabang tampil.
+              </div>`
+            : ''
+        }
         <div class="page-heading-block">
           <h1>${escapeHTML(meta.title)}</h1>
           <div class="page-subtitle">${escapeHTML(meta.sub)}</div>

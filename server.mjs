@@ -329,6 +329,18 @@ async function handleApi(req, res, urlPath) {
           error: updated.msg || updated.message || 'Gagal memperbarui akun di server.',
         });
       }
+      const profilePatch = {};
+      if (nextEmail) profilePatch.email = nextEmail;
+      if (displayName) profilePatch.display_name = displayName;
+      if (role) profilePatch.role = role;
+      if (storeIds) profilePatch.assigned_store_ids = role === 'owner' ? [] : storeIds;
+      if (Object.keys(profilePatch).length > 0) {
+        await fetch(`${SB_URL}/rest/v1/app_user_profiles?id=eq.${encodeURIComponent(targetId)}`, {
+          method: 'PATCH',
+          headers: adminHeaders,
+          body: JSON.stringify(profilePatch),
+        }).catch(() => {});
+      }
       return sendJson(res, 200, { ok: true, synced: true, id: updated.id, email: updated.email });
     } catch (err) {
       return sendJson(res, 500, { error: err.message });
