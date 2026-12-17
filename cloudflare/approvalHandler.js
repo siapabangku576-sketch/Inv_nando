@@ -217,15 +217,38 @@ async function mirrorRequestToRelational(sbUrl, sbSecret, req) {
 }
 
 export async function handleApprovalApi({ method, urlPath, authHeader = '', body = null, sbUrl, sbPub, sbSecret }) {
-  // 1. Public Policy (safe for login screen — returns only ON/OFF booleans)
+  // 1. Public Policy (safe for login screen — returns ON/OFF booleans + non-sensitive cloud readiness indicator)
   if (method === 'GET' && urlPath === '/api/auth/public-policy') {
-    const store = await loadApprovalStore(sbUrl, sbSecret);
+    const [store, defaultMetaRes] = await Promise.all([
+      loadApprovalStore(sbUrl, sbSecret),
+      fetch(
+        `${sbUrl}/rest/v1/istock_cloud_state?workspace_key=eq.default&select=business_name,updated_at,state_json->syncRevision&limit=1`,
+        { headers: adminHeaders(sbSecret) }
+      ).catch(() => null),
+    ]);
+    let businessName = '';
+    let hasCloudData = false;
+    let cloudRevision = 0;
+    let cloudUpdatedAt = null;
+    if (defaultMetaRes && defaultMetaRes.ok) {
+      const rows = await defaultMetaRes.json().catch(() => []);
+      if (Array.isArray(rows) && rows[0]) {
+        hasCloudData = true;
+        businessName = String(rows[0].business_name || '').trim();
+        cloudUpdatedAt = rows[0].updated_at || null;
+        cloudRevision = Number(rows[0].syncRevision || 0);
+      }
+    }
     return {
       status: 200,
       data: {
         ok: true,
         registrationEnabled: Boolean(store.policy.registrationEnabled),
         requirePasswordApproval: Boolean(store.policy.requirePasswordApproval),
+        hasCloudData,
+        businessName,
+        cloudRevision,
+        cloudUpdatedAt,
       },
     };
   }

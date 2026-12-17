@@ -86,7 +86,10 @@ export function renderLoginPage(root, engine) {
     authTab = 'login';
   }
 
-  const cleanBizName = String(engine.state.business.name || 'iStock Indonesia').replace(/\s*\(Demo\)\s*/gi, '').trim() || engine.state.business.name;
+  const rawBizName = appStore._cloudHydrated
+    ? engine.state.business.name
+    : policy.businessName || engine.state.business.name || 'iStock Indonesia';
+  const cleanBizName = String(rawBizName || 'iStock Indonesia').replace(/\s*\(Demo\)\s*/gi, '').trim() || 'iStock';
   const hasHydratedData = Boolean(appStore._cloudHydrated) && (engine.state.inventoryUnits.length > 0 || engine.state.sales.length > 0);
   const activeStockCount = engine.state.inventoryUnits.filter((u) => UNSOLD_UNIT_STATUSES.includes(u.status)).length;
   const totalImeiCount = engine.state.inventoryUnits.reduce((sum, u) => sum + 1 + (u.imei2 ? 1 : 0), 0);
@@ -170,12 +173,12 @@ export function renderLoginPage(root, engine) {
                 </div>`
               : `<div class="auth-stats-strip">
                   <div class="auth-stat-item">
-                    <div class="auth-stat-val" style="font-size:15px;">Supabase Cloud</div>
-                    <div class="auth-stat-lbl">Database Terpusat Real-Time</div>
+                    <div class="auth-stat-val" style="font-size:15px;">${policy.hasCloudData ? `Cloud Aktif${policy.cloudRevision ? ` (#${policy.cloudRevision})` : ''}` : 'Supabase Cloud'}</div>
+                    <div class="auth-stat-lbl">${policy.hasCloudData ? 'Database Terdeteksi di Cloud' : 'Database Terpusat Real-Time'}</div>
                   </div>
                   <div class="auth-stat-item">
-                    <div class="auth-stat-val" style="font-size:15px;">Auto-Sync</div>
-                    <div class="auth-stat-lbl">Otomatis Termuat Setelah Login</div>
+                    <div class="auth-stat-val" style="font-size:15px;">Auto-Pull</div>
+                    <div class="auth-stat-lbl">Semua Data Ditarik Saat Masuk</div>
                   </div>
                   <div class="auth-stat-item">
                     <div class="auth-stat-val" style="font-size:15px;">Anti-Wipe</div>

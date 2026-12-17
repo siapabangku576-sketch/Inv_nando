@@ -42,6 +42,10 @@ class AppStore {
     this.approvalPolicy = {
       registrationEnabled: true,
       requirePasswordApproval: true,
+      hasCloudData: false,
+      businessName: '',
+      cloudRevision: 0,
+      cloudUpdatedAt: null,
       loaded: false,
       updatedAt: null,
       updatedBy: '',
@@ -654,11 +658,18 @@ class AppStore {
       const changed =
         !this.approvalPolicy.loaded ||
         this.approvalPolicy.registrationEnabled !== Boolean(res.registrationEnabled) ||
-        this.approvalPolicy.requirePasswordApproval !== Boolean(res.requirePasswordApproval);
+        this.approvalPolicy.requirePasswordApproval !== Boolean(res.requirePasswordApproval) ||
+        this.approvalPolicy.hasCloudData !== Boolean(res.hasCloudData) ||
+        this.approvalPolicy.businessName !== String(res.businessName || '') ||
+        this.approvalPolicy.cloudRevision !== Number(res.cloudRevision || 0);
       this.approvalPolicy = {
         ...this.approvalPolicy,
         registrationEnabled: Boolean(res.registrationEnabled),
         requirePasswordApproval: Boolean(res.requirePasswordApproval),
+        hasCloudData: Boolean(res.hasCloudData),
+        businessName: String(res.businessName || ''),
+        cloudRevision: Number(res.cloudRevision || 0),
+        cloudUpdatedAt: res.cloudUpdatedAt || null,
         loaded: true,
       };
       if (changed && !silent) this._emit();
