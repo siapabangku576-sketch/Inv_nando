@@ -1767,7 +1767,7 @@ function renderUsersTab(container, engine) {
                   reviewNote: String(fd.get('reviewNote') || '').trim(),
                 });
                 closeModal();
-                showToast(`Akun ${req.email} berhasil disetujui & aktif di Supabase!`);
+                showToast(`Akun ${req.email} berhasil disetujui & langsung aktif!`);
               } catch (err) {
                 showToast(err.message, 'error');
                 if (submitBtn) submitBtn.disabled = false;
@@ -2060,7 +2060,7 @@ function renderBackupAuditTab(container, engine) {
 
   const renderSnapRows = () => {
     if (appStore.cloudBackups.loading && !appStore.cloudBackups.loaded) {
-      return '<tr><td colspan="4" style="text-align:center;color:var(--muted);padding:20px;">Memuat riwayat backup otomatis dari Supabase...</td></tr>';
+      return '<tr><td colspan="4" style="text-align:center;color:var(--muted);padding:20px;">Memuat riwayat backup otomatis dari server...</td></tr>';
     }
     if (appStore.cloudBackups.error) {
       return `<tr><td colspan="4" style="text-align:center;color:var(--danger);padding:18px;">${escapeHTML(appStore.cloudBackups.error)}</td></tr>`;
@@ -2109,7 +2109,7 @@ function renderBackupAuditTab(container, engine) {
             <div style="font-size:12.5px;color:#166534;line-height:1.5;margin-top:2px;">
               <strong>1) Anti-Timpa Kosong:</strong> Browser kosong/baru tidak bisa menimpa DB cloud.
               <strong>2) Anti-Tab Lama (Revisi #${revNum}):</strong> Tab lama otomatis menarik data terbaru jika ada input dari perangkat lain.
-              <strong>3) Auto-Backup Harian &amp; Rolling:</strong> Hingga 14 backup harian + 10 snapshot terakhir tersimpan otomatis di Supabase.
+              <strong>3) Auto-Backup Harian &amp; Rolling:</strong> Hingga 14 backup harian + 10 snapshot terakhir tersimpan otomatis di server cloud.
             </div>
           </div>
         </div>
@@ -2143,7 +2143,7 @@ function renderBackupAuditTab(container, engine) {
       <div class="card-header">
         <div>
           <div class="card-title">Riwayat Backup Cloud Otomatis &amp; Manual (${snaps.length})</div>
-          <div class="card-desc">Cadangan otomatis harian (14 hari), cadangan otomatis sebelum perubahan (10 terakhir), &amp; backup manual Master di Supabase.</div>
+          <div class="card-desc">Cadangan otomatis harian (14 hari), cadangan otomatis sebelum perubahan (10 terakhir), &amp; backup manual Master di server cloud.</div>
         </div>
         <div style="display:flex;gap:8px;flex-wrap:wrap;">
           <button type="button" class="btn btn-primary btn-sm" id="btn-create-cloud-backup">${icon('plus', 14)} Buat Backup Cloud Sekarang</button>
@@ -2196,14 +2196,14 @@ function renderBackupAuditTab(container, engine) {
 
   container.querySelector('#btn-create-cloud-backup')?.addEventListener('click', () => {
     openModal({
-      title: 'Buat Backup Cloud ke Supabase Sekarang',
+      title: 'Buat Backup Cloud Sekarang',
       size: 'sm',
       bodyHTML: `
         <form id="create-cloud-backup-form" class="form-grid">
           <div class="form-field full">
             <label>Nama / Catatan Backup</label>
             <input class="input" name="label" placeholder="Contoh: Backup Tutup Buku / Sebelum Edit Stok" value="Backup Manual (${todayWIB()})" required />
-            <span class="field-hint">Snapshot tersimpan permanen di cloud Supabase dan bisa diunduh atau dipulihkan 1-klik kapan saja.</span>
+            <span class="field-hint">Snapshot tersimpan permanen di server cloud dan bisa diunduh atau dipulihkan 1-klik kapan saja.</span>
           </div>
         </form>
       `,
@@ -2220,7 +2220,7 @@ function renderBackupAuditTab(container, engine) {
           try {
             const res = await appStore.createCloudBackup(String(fd.get('label') || '').trim());
             closeModal();
-            showToast(res?.message || 'Backup cloud berhasil disimpan di Supabase!');
+            showToast(res?.message || 'Backup cloud berhasil disimpan!');
           } catch (err) {
             showToast(err.message, 'error');
             if (btn) btn.disabled = false;
@@ -2307,7 +2307,7 @@ function renderBackupAuditTab(container, engine) {
     reader.onload = () => {
       openConfirmDialog({
         title: 'Pulihkan Backup JSON?',
-        message: 'Database saat ini akan otomatis dicadangkan ke cloud terlebih dahulu, lalu seluruh data diganti dengan isi file backup dan langsung disinkronkan ke Supabase (neraca diverifikasi otomatis).',
+        message: 'Database saat ini akan otomatis dicadangkan ke cloud terlebih dahulu, lalu seluruh data diganti dengan isi file backup dan langsung disinkronkan ke server (neraca diverifikasi otomatis).',
         confirmLabel: 'Ya, Pulihkan',
         onConfirm: async () => {
           try {

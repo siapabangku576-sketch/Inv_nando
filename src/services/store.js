@@ -341,7 +341,7 @@ class AppStore {
         return pushed;
       }
       this.cloudSyncStatus = 'error';
-      this.cloudHydrationError = 'Belum dapat memverifikasi data terbaru dari Supabase. Mencoba ulang...';
+      this.cloudHydrationError = 'Belum dapat memverifikasi data terbaru dari server. Mencoba ulang...';
       return false;
     } catch (err) {
       this.cloudSyncStatus = 'error';
@@ -349,7 +349,7 @@ class AppStore {
         this.cloudAuthExpired = true;
         this.cloudHydrationError = 'Sesi login berakhir. Silakan masuk kembali.';
       } else {
-        this.cloudHydrationError = err.message || 'Gagal memuat data dari Supabase.';
+        this.cloudHydrationError = err.message || 'Gagal memuat data terbaru dari server.';
       }
       if (!silent) throw err;
       return false;

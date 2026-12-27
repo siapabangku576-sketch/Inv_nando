@@ -373,7 +373,7 @@ export class SupabaseAdapter {
   async pullCloudState(accessToken = null) {
     const token = accessToken || this.getStoredSession()?.accessToken;
     if (!token) {
-      const err = new Error('Sesi login Supabase tidak ditemukan atau sudah berakhir.');
+      const err = new Error('Sesi login tidak ditemukan atau sudah berakhir.');
       err.status = 401;
       throw err;
     }

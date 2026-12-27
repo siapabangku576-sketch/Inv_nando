@@ -173,7 +173,7 @@ export function renderLoginPage(root, engine) {
                 </div>`
               : `<div class="auth-stats-strip">
                   <div class="auth-stat-item">
-                    <div class="auth-stat-val" style="font-size:15px;">${policy.hasCloudData ? `Cloud Aktif${policy.cloudRevision ? ` (#${policy.cloudRevision})` : ''}` : 'Supabase Cloud'}</div>
+                    <div class="auth-stat-val" style="font-size:15px;">${policy.hasCloudData ? `Cloud Aktif${policy.cloudRevision ? ` (#${policy.cloudRevision})` : ''}` : 'Cloud Server'}</div>
                     <div class="auth-stat-lbl">${policy.hasCloudData ? 'Database Terdeteksi di Cloud' : 'Database Terpusat Real-Time'}</div>
                   </div>
                   <div class="auth-stat-item">

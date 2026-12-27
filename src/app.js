@@ -31,7 +31,7 @@ const PAGE_META = {
   transfers: { title: 'Mutasi Saldo Antar Akun', sub: 'Transfer internal antar kas, bank, dan e-wallet' },
   accounts: { title: 'Kas & Rekening', sub: 'Saldo per akun, aliran masuk/keluar e-wallet & bank, modal & prive' },
   reports: { title: 'Laporan Keuangan', sub: 'Penjualan, Arus Kas, Laba Rugi, Neraca & Unduh PDF Lengkap beserta Foto Stok' },
-  settings: { title: 'Pengaturan Sistem', sub: 'Identitas bisnis, keuangan awal, cabang, model & warna, platform H+1, pengguna & Supabase' },
+  settings: { title: 'Pengaturan Sistem', sub: 'Identitas bisnis, keuangan awal, cabang, model & warna, platform H+1, pengguna & backup cloud' },
   reseller: { title: 'Workspace Reseller (List Barang & Penjualan)', sub: 'List barang bawaan tipper/seller, pantau landing Indonesia, lalu jual ke pembeli & hitung keuntungan per unit' },
 };
 
@@ -104,14 +104,20 @@ function renderApp() {
 
   const engine = appStore.engine;
 
-  // 1. Show clean cloud-loading gate during initial boot / refresh so stale/empty numbers NEVER flash
+  // 1. Show clean branded loading screen during initial boot / refresh so stale/empty numbers NEVER flash
   if (appStore.isBootstrapping) {
     root.innerHTML = `
       <div style="min-height:100vh;width:100%;display:flex;align-items:center;justify-content:center;padding:24px;background:var(--bg);">
-        <div style="max-width:400px;width:100%;background:var(--surface);border:1px solid var(--border);border-radius:16px;padding:32px 28px;text-align:center;box-shadow:0 8px 30px rgba(15,23,42,0.06);">
-          <div style="width:42px;height:42px;margin:0 auto 14px;border-radius:50%;border:3px solid var(--border);border-top-color:var(--primary);animation:spin 0.8s linear infinite;"></div>
-          <div style="font-weight:700;font-size:16px;color:var(--text);margin-bottom:6px;">Mengambil Database dari Supabase...</div>
-          <div style="font-size:13px;color:var(--muted);line-height:1.5;">Memastikan data terbaru dari cloud termuat sebelum menampilkan halaman.</div>
+        <div style="max-width:380px;width:100%;background:var(--surface);border:1px solid var(--border);border-radius:18px;padding:34px 28px;text-align:center;box-shadow:0 12px 36px rgba(15,23,42,0.07);">
+          <div style="display:inline-flex;align-items:center;justify-content:center;width:48px;height:48px;border-radius:14px;background:var(--tint);margin:0 auto 16px;">
+            <div style="width:24px;height:24px;border-radius:50%;border:2.5px solid #BFDBFE;border-top-color:var(--primary);animation:spin 0.75s linear infinite;"></div>
+          </div>
+          <div style="font-weight:700;font-size:16px;color:var(--text);letter-spacing:-0.01em;margin-bottom:6px;">Menyiapkan Ruang Kerja...</div>
+          <div style="font-size:13px;color:var(--muted);line-height:1.55;">Mohon tunggu sebentar, sedang memuat data terbaru untuk Anda.</div>
+          <div style="margin-top:20px;padding-top:14px;border-top:1px solid var(--border);display:flex;align-items:center;justify-content:center;gap:7px;font-size:12px;color:var(--muted);">
+            <img src="assets/img/daysheet-logo.png" alt="DaySheet" width="16" height="16" />
+            <span>Powered by <strong style="color:var(--text);">daysheet.id</strong></span>
+          </div>
         </div>
       </div>
     `;
@@ -124,19 +130,19 @@ function renderApp() {
     return;
   }
 
-  // 3. Hard gate in Supabase mode: NEVER show an empty/unhydrated local dashboard if cloud pull failed!
+  // 3. Hard gate in cloud mode: NEVER show an empty/unhydrated local dashboard if cloud pull failed!
   if (appStore.authSession?.mode === 'supabase' && !appStore._cloudHydrated) {
     root.innerHTML = `
       <div style="min-height:100vh;width:100%;display:flex;align-items:center;justify-content:center;padding:24px;background:var(--bg);">
-        <div style="max-width:460px;width:100%;background:var(--surface);border:1px solid #FDE68A;border-radius:16px;padding:30px 26px;text-align:center;box-shadow:0 8px 30px rgba(15,23,42,0.06);">
-          <div style="font-weight:700;font-size:17px;color:#92400E;margin-bottom:8px;">Database Supabase Belum Termuat</div>
-          <div style="font-size:13px;color:var(--muted);line-height:1.6;margin-bottom:18px;">
-            ${escapeHTML(appStore.cloudHydrationError || 'Koneksi ke Supabase terputus saat memuat data.')}<br />
-            Aplikasi tidak menampilkan data kosong/lokal agar database utama kamu di Supabase tetap aman dan tidak pernah tertimpa.
+        <div style="max-width:440px;width:100%;background:var(--surface);border:1px solid #FDE68A;border-radius:18px;padding:32px 26px;text-align:center;box-shadow:0 12px 36px rgba(15,23,42,0.07);">
+          <div style="font-weight:700;font-size:17px;color:#92400E;margin-bottom:8px;">Koneksi ke Server Terputus</div>
+          <div style="font-size:13px;color:var(--muted);line-height:1.6;margin-bottom:20px;">
+            ${escapeHTML(appStore.cloudHydrationError || 'Gagal memuat data terbaru dari server.')}<br />
+            Silakan periksa koneksi internet Anda lalu coba muat ulang. Data Anda tetap aman tersimpan.
           </div>
           <div style="display:flex;gap:10px;justify-content:center;flex-wrap:wrap;">
-            <button type="button" class="btn btn-primary" id="btn-retry-cloud-hydrate-gate">Muat Ulang dari Supabase</button>
-            <button type="button" class="btn btn-secondary" id="btn-relogin-cloud-gate">Login Ulang</button>
+            <button type="button" class="btn btn-primary" id="btn-retry-cloud-hydrate-gate">Coba Muat Ulang</button>
+            <button type="button" class="btn btn-secondary" id="btn-relogin-cloud-gate">Masuk Ulang</button>
           </div>
         </div>
       </div>
@@ -149,12 +155,12 @@ function renderApp() {
       }
       const ok = await appStore.pullFromCloudWithRetry(2, { silent: false });
       if (ok) {
-        showToast('Database terbaru dari Supabase berhasil dimuat!');
+        showToast('Data terbaru berhasil dimuat!');
       } else if (appStore.cloudAuthExpired) {
         appStore.logout();
         showToast('Sesi login berakhir. Silakan masuk kembali.', 'error');
       } else {
-        showToast('Masih gagal terhubung ke Supabase. Cek koneksi internet lalu coba lagi.', 'error');
+        showToast('Masih belum dapat terhubung ke server. Cek koneksi internet lalu coba lagi.', 'error');
         renderApp();
       }
     });
@@ -423,10 +429,10 @@ function renderApp() {
           appStore.authSession?.mode === 'supabase' && !appStore._cloudHydrated
             ? `<div style="margin-bottom:14px;padding:12px 16px;border-radius:10px;border:1px solid #FDE68A;background:#FFFBEB;color:#92400E;display:flex;align-items:center;justify-content:space-between;gap:12px;flex-wrap:wrap;font-size:13px;">
                 <div>
-                  <strong>Menyinkronkan data dari Supabase...</strong>
-                  <span style="margin-left:6px;">${escapeHTML(appStore.cloudHydrationError || 'Sinkronisasi ke cloud ditahan sementara sampai data terbaru berhasil dimuat agar database tidak tertimpa.')}</span>
+                  <strong>Menyinkronkan data terbaru...</strong>
+                  <span style="margin-left:6px;">${escapeHTML(appStore.cloudHydrationError || 'Sinkronisasi ditahan sementara sampai data terbaru berhasil dimuat.')}</span>
                 </div>
-                <button type="button" class="btn btn-sm btn-primary" id="btn-retry-cloud-hydrate">Muat Ulang Data Cloud</button>
+                <button type="button" class="btn btn-sm btn-primary" id="btn-retry-cloud-hydrate">Muat Ulang Data</button>
               </div>`
             : ''
         }
@@ -456,8 +462,8 @@ function renderApp() {
   // Wire navigation & global controls
   root.querySelector('#btn-retry-cloud-hydrate')?.addEventListener('click', async () => {
     const ok = await appStore.pullFromCloudWithRetry(2, { silent: false });
-    if (ok) showToast('Data cloud Supabase berhasil dimuat!');
-    else showToast('Masih belum bisa terhubung ke Supabase. Cek koneksi internet lalu coba lagi.', 'error');
+    if (ok) showToast('Data terbaru berhasil dimuat!');
+    else showToast('Masih belum dapat terhubung ke server. Cek koneksi internet lalu coba lagi.', 'error');
   });
 
   root.querySelectorAll('[data-toggle-menu]').forEach((btn) => {
@@ -823,7 +829,7 @@ async function bootstrap() {
   await appStore.finishBootstrap();
   renderApp();
   if (appStore.cloudAuthExpired) {
-    showToast('Sesi login telah berakhir. Silakan masuk kembali untuk memuat database Supabase.', 'error');
+    showToast('Sesi login telah berakhir. Silakan masuk kembali untuk melanjutkan.', 'error');
   }
   if (appStore.isAuthenticated()) {
     const cur = appStore.engine.getCurrentUser();
