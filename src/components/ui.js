@@ -247,7 +247,7 @@ export function renderPaginationBar(pg, { idPrefix, itemLabel = 'data' }) {
   return `
     <div class="pagination-bar no-print" data-pg-bar="${idPrefix}">
       <div class="pagination-info">
-        Menampilkan <strong>${pg.from}–${pg.to}</strong> dari <strong>${pg.totalItems}</strong> ${escapeHTML(itemLabel)}
+        Menampilkan <strong>${pg.from}-${pg.to}</strong> dari <strong>${pg.totalItems}</strong> ${escapeHTML(itemLabel)}
       </div>
       <div class="pagination-controls">
         <button type="button" class="btn btn-secondary btn-sm" id="${idPrefix}-prev" ${pg.page <= 1 ? 'disabled' : ''}>← Sebelumnya</button>
@@ -361,7 +361,7 @@ export function renderRevenueChartSVG(items) {
       const label = item.date.slice(5);
       return `
         <g>
-          <title>${escapeHTML(item.date)} — Omzet: ${formatIDR(item.omzet)} | Laba Kotor: ${formatIDR(item.labaKotor)} (${item.count} unit)</title>
+          <title>${escapeHTML(item.date)} - Omzet: ${formatIDR(item.omzet)} | Laba Kotor: ${formatIDR(item.labaKotor)} (${item.count} unit)</title>
           <rect x="${(cx - barW - 3).toFixed(1)}" y="${yRev.toFixed(1)}" width="${barW.toFixed(1)}" height="${hRev.toFixed(1)}" rx="5" fill="#1257E3" />
           <rect x="${(cx + 3).toFixed(1)}" y="${yProf.toFixed(1)}" width="${barW.toFixed(1)}" height="${hProf.toFixed(1)}" rx="5" fill="#0F7B56" />
           <text x="${cx.toFixed(1)}" y="${height - 12}" text-anchor="middle" font-size="11.5" font-weight="500" fill="#52627A">${escapeHTML(label)}</text>
@@ -461,18 +461,43 @@ export function mountComboboxes(root) {
     const menu = wrap.querySelector('.combobox-menu');
     if (!input || !menu) return;
 
-    let options = [];
-    try {
-      options = JSON.parse(decodeURIComponent(wrap.dataset.options || '%5B%5D'));
-    } catch {
-      options = [];
-    }
+    const getOptions = () => {
+      try {
+        return JSON.parse(decodeURIComponent(wrap.dataset.options || '%5B%5D'));
+      } catch {
+        return [];
+      }
+    };
 
     let isOpen = false;
     let activeIdx = -1;
-    let filtered = options;
+    let filtered = getOptions();
+    let suppressUntil = 0;
+
+    const isSuppressed = () => Date.now() < suppressUntil;
+
+    const closeMenu = () => {
+      isOpen = false;
+      wrap.classList.remove('open');
+      input.setAttribute('aria-expanded', 'false');
+      menu.style.display = 'none';
+      menu.innerHTML = '';
+      activeIdx = -1;
+    };
+
+    const selectIndex = (idx) => {
+      const opt = filtered[idx];
+      if (!opt) return;
+      suppressUntil = Date.now() + 300;
+      input.value = opt.value;
+      closeMenu();
+      input.blur();
+      input.dispatchEvent(new Event('input', { bubbles: true }));
+      input.dispatchEvent(new Event('change', { bubbles: true }));
+    };
 
     const renderList = (query = '') => {
+      const options = getOptions();
       const q = String(query || '').trim().toLowerCase();
       filtered = q
         ? options.filter((o) => `${o.label} ${o.value} ${o.sub || ''}`.toLowerCase().includes(q))
@@ -480,7 +505,7 @@ export function mountComboboxes(root) {
 
       if (activeIdx >= filtered.length) activeIdx = filtered.length - 1;
       if (filtered.length === 0) {
-        menu.innerHTML = `<div class="combobox-empty">Ketik bebas "${escapeHTML(query)}" lalu lanjutkan — tidak ada di daftar preset</div>`;
+        menu.innerHTML = `<div class="combobox-empty">Ketik bebas "${escapeHTML(query)}" lalu lanjutkan - tidak ada di daftar preset</div>`;
         return;
       }
 
@@ -506,9 +531,16 @@ export function mountComboboxes(root) {
         .join('');
 
       menu.querySelectorAll('.combobox-option').forEach((btn) => {
-        btn.addEventListener('mousedown', (e) => {
+        const pick = (e) => {
           e.preventDefault();
+          e.stopPropagation();
           selectIndex(Number(btn.dataset.cbIdx));
+        };
+        btn.addEventListener('pointerdown', pick);
+        btn.addEventListener('click', (e) => {
+          e.preventDefault();
+          e.stopPropagation();
+          if (isOpen) selectIndex(Number(btn.dataset.cbIdx));
         });
       });
     };
@@ -522,25 +554,12 @@ export function mountComboboxes(root) {
       menu.style.display = 'block';
     };
 
-    const closeMenu = () => {
-      isOpen = false;
-      wrap.classList.remove('open');
-      input.setAttribute('aria-expanded', 'false');
-      menu.style.display = 'none';
-      activeIdx = -1;
-    };
-
-    const selectIndex = (idx) => {
-      const opt = filtered[idx];
-      if (!opt) return;
-      input.value = opt.value;
-      closeMenu();
-      input.dispatchEvent(new Event('input', { bubbles: true }));
-      input.dispatchEvent(new Event('change', { bubbles: true }));
-    };
-
-    input.addEventListener('focus', () => openMenu(true));
+    input.addEventListener('focus', () => {
+      if (isSuppressed()) return;
+      openMenu(true);
+    });
     input.addEventListener('input', () => {
+      if (isSuppressed()) return;
       if (!isOpen) openMenu(false);
       else {
         activeIdx = 0;
@@ -580,19 +599,26 @@ export function mountComboboxes(root) {
         closeMenu();
       } else if (e.key === 'Tab') {
         closeMenu();
+      } else {
+        suppressUntil = 0;
       }
     });
 
     input.addEventListener('blur', () => {
       setTimeout(() => {
         if (!wrap.contains(document.activeElement)) closeMenu();
-      }, 140);
+      }, 100);
     });
 
-    toggle?.addEventListener('mousedown', (e) => {
+    toggle?.addEventListener('pointerdown', (e) => {
       e.preventDefault();
-      if (isOpen) closeMenu();
-      else {
+      e.stopPropagation();
+      if (isOpen) {
+        suppressUntil = Date.now() + 200;
+        closeMenu();
+        input.blur();
+      } else {
+        suppressUntil = Date.now() + 150;
         input.focus();
         openMenu(true);
       }

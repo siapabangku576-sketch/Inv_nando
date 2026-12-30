@@ -1,4 +1,4 @@
-// iStock — Main Application Router, Shell, Global Filters & Navigation
+// iStock - Main Application Router, Shell, Global Filters & Navigation
 
 import { appStore } from './services/store.js';
 import { initEnvConfig } from './config/env.js';
@@ -32,14 +32,22 @@ const PAGE_META = {
   accounts: { title: 'Kas & Rekening', sub: 'Saldo per akun, aliran masuk/keluar e-wallet & bank, modal & prive' },
   reports: { title: 'Laporan Keuangan', sub: 'Penjualan, Arus Kas, Laba Rugi, Neraca & Unduh PDF Lengkap beserta Foto Stok' },
   settings: { title: 'Pengaturan Sistem', sub: 'Identitas bisnis, keuangan awal, cabang, model & warna, platform H+1, pengguna & backup cloud' },
-  reseller: { title: 'Workspace Reseller (List Barang & Penjualan)', sub: 'List barang bawaan tipper/seller, pantau landing Indonesia, lalu jual ke pembeli & hitung keuntungan per unit' },
+  reseller: { title: 'Workspace Reseller', sub: 'List barang, ceklis sampai toko (BC & IMEI), inventory kesiapan, penjualan customer & utang PJ/Supplier.' },
 };
 
 const RESELLER_META = {
-  dashboard: { title: 'Dashboard Reseller', sub: 'Ringkasan nilai value barang, status landing Indonesia, unit siap jual, dan keuntungan reseller.' },
-  active: { title: 'List Barang Reseller', sub: 'Daftar unit bawaan tipper/supplier (Putih: belum sampai, Hijau: sudah landing & siap dijual).' },
-  sold: { title: 'Arsip Terjual', sub: 'Riwayat unit reseller yang sudah terjual (Hitam) beserta tanggal jual, harga jual, dan keuntungannya.' },
-  summary: { title: 'Rekap Pembawa (Tipper), Supplier & Pembeli', sub: 'Analisis volume unit, Harga Total (Take + Pajak), dan keuntungan per pembawa, supplier, dan pembeli.' },
+  dashboard: { title: 'Dashboard Reseller', sub: 'Ringkasan nilai modal barang, status OTW & kesiapan stok, utang PJ/Supplier, dan keuntungan penjualan.' },
+  active: { title: 'List Barang Reseller', sub: 'Input pengiriman per No. Resi (bisa gabung resi existing atau buat resi baru), ceklis sampai toko per No. Resi + tanggal sampai, lalu input BC & IMEI.' },
+  inventory: { title: 'Inventory Reseller', sub: 'Daftar unit Reseller lengkap dengan No. Resi, Tanggal Sampai, BC/Non-BC, IMEI 1/2, dan status kesiapan (OTW, Siap Jual, Belum Siap Jual, Maintenance).' },
+  sales: { title: 'Penjualan Barang Reseller', sub: 'Catat penjualan ke customer untuk unit berstatus Siap Jual, pantau pembayaran, piutang & keuntungan per unit.' },
+  stockOpname: { title: 'Stock Opname (SO) Reseller', sub: 'Audit fisik unit HP Reseller yang sudah sampai toko dengan scan / input cepat IMEI & berita acara.' },
+  debts: { title: 'Utang PJ & Supplier', sub: 'Akumulasi otomatis tagihan Supplier (dari Harga Take) dan PJ (dari Pajak) serta pembayaran utang per akumulasi.' },
+  expenses: { title: 'Pengeluaran Toko / Reseller', sub: 'Catat pengeluaran operasional toko & bayar biaya pengiriman (ongkir) per No. Resi dari Kas & Rekening Reseller.' },
+  transfers: { title: 'Mutasi Saldo Reseller', sub: 'Transfer saldo internal antar kas, bank, dan e-wallet khusus Workspace Reseller (terpisah dari Toko).' },
+  accounts: { title: 'Kas & Rekening Reseller', sub: 'Saldo per rekening khusus Reseller, buku mutasi masuk/keluar, modal, pinjaman & prive terpisah dari Toko.' },
+  finance: { title: 'Laba Rugi & Neraca Reseller', sub: 'Laporan keuntungan bersih (Laba Rugi), keuntungan yang bisa diambil (Neraca), dan unduh PDF.' },
+  summary: { title: 'Rekap & Laporan Reseller', sub: 'Analisis volume unit, akumulasi Harga Take, Pajak, Biaya Pengiriman, Harga Modal, dan keuntungan per Tipper, PJ, Supplier & Customer.' },
+  settings: { title: 'Pengaturan Reseller', sub: 'Kelola daftar akun Kas & Rekening khusus Reseller (terpisah dari Toko) serta master PJ, Tipper & Supplier.' },
 };
 
 const routerState = {
@@ -70,10 +78,12 @@ function navigate(page, subPage = '', params = {}) {
   if (page === 'reseller') {
     if (resolvedSub === 'po') {
       resolvedSub = 'active';
-      resolvedParams.statusSub = 'white';
+      resolvedParams.statusSub = 'otw';
     } else if (resolvedSub === 'landing') {
-      resolvedSub = 'active';
-      resolvedParams.statusSub = 'green';
+      resolvedSub = 'inventory';
+      resolvedParams.statusFilter = 'AVAILABLE';
+    } else if (resolvedSub === 'sold') {
+      resolvedSub = 'sales';
     }
     routerState.workspace = 'reseller';
     routerState.page = 'reseller';
@@ -208,14 +218,20 @@ function renderApp() {
   const meta = isResellerWs
     ? RESELLER_META[rslSub] || RESELLER_META.dashboard
     : routerState.page === 'inventory' && routerState.subPage === 'receive'
-      ? { title: 'Barang Masuk', sub: 'Riwayat penerimaan stok iPhone — klik + Input Barang Masuk untuk mencatat unit baru.' }
+      ? { title: 'Barang Masuk', sub: 'Riwayat penerimaan stok iPhone - klik + Input Barang Masuk untuk mencatat unit baru.' }
       : PAGE_META[routerState.page] || PAGE_META.dashboard;
   const isNav = (p) => routerState.page === p;
 
   // Live Reseller sidebar counts
   const rslAll = engine.state.resellerOrders || [];
   const rslActiveCount = rslAll.filter((r) => !r.sold).length;
+  const rslOtwCount = rslAll.filter((r) => !r.sold && !r.arrivedAtStore).length;
   const rslSoldCount = rslAll.filter((r) => r.sold).length;
+  const rslDebtSummary = engine.getResellerDebtSummary();
+  const rslUnpaidDebtCount = rslDebtSummary.totals.unpaidPartyCount;
+  const rslUnpaidShipCount = engine.getResellerShippingSummary().totals.unpaidResiCount;
+  const rslExpenseCount = (engine.state.resellerExpenses || []).length;
+  const rslDraftSoCount = (engine.state.resellerStockOpnames || []).filter((o) => o.status === 'DRAFT').length;
 
   const animClass = routerState.workspaceJustSwitched ? 'ws-fade-in' : '';
   routerState.workspaceJustSwitched = false;
@@ -229,21 +245,59 @@ function renderApp() {
     </div>
 
     <div class="nav-group">
-      <div class="nav-group-label">List &amp; Penjualan</div>
+      <div class="nav-group-label">Operasional Reseller</div>
       <button type="button" class="nav-item ${rslSub === 'active' ? 'active' : ''}" data-nav="reseller" data-sub="active">
         ${icon('layers', 16)} <span>List Barang</span>
+        ${rslOtwCount > 0 ? `<span class="nav-badge" title="${rslOtwCount} unit masih OTW">${rslOtwCount}</span>` : rslActiveCount > 0 ? `<span class="nav-badge">${rslActiveCount}</span>` : ''}
+      </button>
+      <button type="button" class="nav-item ${rslSub === 'inventory' ? 'active' : ''}" data-nav="reseller" data-sub="inventory">
+        ${icon('smartphone', 16)} <span>Inventory</span>
         ${rslActiveCount > 0 ? `<span class="nav-badge">${rslActiveCount}</span>` : ''}
       </button>
-      <button type="button" class="nav-item ${rslSub === 'sold' ? 'active' : ''}" data-nav="reseller" data-sub="sold">
-        ${icon('checkCircle', 16)} <span>Arsip Terjual</span>
+      <button type="button" class="nav-item ${rslSub === 'sales' ? 'active' : ''}" data-nav="reseller" data-sub="sales">
+        ${icon('shoppingBag', 16)} <span>Penjualan Barang</span>
         ${rslSoldCount > 0 ? `<span class="nav-badge">${rslSoldCount}</span>` : ''}
+      </button>
+      <button type="button" class="nav-item ${rslSub === 'stockOpname' ? 'active' : ''}" data-nav="reseller" data-sub="stockOpname">
+        ${icon('clipboardCheck', 16)} <span>Stock Opname (SO)</span>
+        ${rslDraftSoCount > 0 ? `<span class="nav-badge">${rslDraftSoCount}</span>` : ''}
       </button>
     </div>
 
     <div class="nav-group">
-      <div class="nav-group-label">Laporan</div>
+      <div class="nav-group-label">Keuangan &amp; Laporan</div>
+      <button type="button" class="nav-item ${rslSub === 'expenses' ? 'active' : ''}" data-nav="reseller" data-sub="expenses">
+        ${icon('receipt', 16)} <span>Pengeluaran</span>
+        ${
+          rslUnpaidShipCount > 0
+            ? `<span class="nav-badge danger" title="${rslUnpaidShipCount} resi ongkir belum dibayar">${rslUnpaidShipCount}</span>`
+            : rslExpenseCount > 0
+              ? `<span class="nav-badge">${rslExpenseCount}</span>`
+              : ''
+        }
+      </button>
+      <button type="button" class="nav-item ${rslSub === 'transfers' ? 'active' : ''}" data-nav="reseller" data-sub="transfers">
+        ${icon('arrowsLR', 16)} <span>Mutasi Saldo</span>
+      </button>
+      <button type="button" class="nav-item ${rslSub === 'accounts' ? 'active' : ''}" data-nav="reseller" data-sub="accounts">
+        ${icon('wallet', 16)} <span>Kas &amp; Rekening</span>
+      </button>
+      <button type="button" class="nav-item ${rslSub === 'debts' ? 'active' : ''}" data-nav="reseller" data-sub="debts">
+        ${icon('layers', 16)} <span>Utang PJ &amp; Supplier</span>
+        ${rslUnpaidDebtCount > 0 ? `<span class="nav-badge danger">${rslUnpaidDebtCount}</span>` : ''}
+      </button>
+      <button type="button" class="nav-item ${rslSub === 'finance' ? 'active' : ''}" data-nav="reseller" data-sub="finance">
+        ${icon('trendingUp', 16)} <span>Laba Rugi &amp; Neraca</span>
+      </button>
       <button type="button" class="nav-item ${rslSub === 'summary' ? 'active' : ''}" data-nav="reseller" data-sub="summary">
-        ${icon('barChart', 16)} <span>Rekap Tipper &amp; Pembeli</span>
+        ${icon('barChart', 16)} <span>Rekap &amp; Laporan</span>
+      </button>
+    </div>
+
+    <div class="nav-group">
+      <div class="nav-group-label">Konfigurasi</div>
+      <button type="button" class="nav-item ${rslSub === 'settings' ? 'active' : ''}" data-nav="reseller" data-sub="settings">
+        ${icon('settings', 16)} <span>Pengaturan</span>
       </button>
     </div>
   `;
@@ -333,7 +387,7 @@ function renderApp() {
     }
   `;
 
-  // UNIFIED SMOOTH SHELL — Same Sidebar + Topbar Frame, Only Nav & Workspace Content Swap Smoothly!
+  // UNIFIED SMOOTH SHELL - Same Sidebar + Topbar Frame, Only Nav & Workspace Content Swap Smoothly!
   root.innerHTML = `
     <div class="sidebar-backdrop ${routerState.sidebarOpen ? 'open' : ''}" id="sidebar-backdrop"></div>
     <aside class="sidebar ${routerState.sidebarOpen ? 'open' : ''}" id="sidebar">
@@ -341,7 +395,7 @@ function renderApp() {
         <div class="brand-mark">${isResellerWs ? 'iR' : 'iS'}</div>
         <div class="brand-info">
           <div class="brand-title">${escapeHTML(cleanBrandName)}</div>
-          <div class="brand-sub">${isResellerWs ? 'Reseller &amp; Import MY' : 'iPhone Store Management'}</div>
+          <div class="brand-sub">${isResellerWs ? 'Workspace Reseller' : 'iPhone Store Management'}</div>
         </div>
       </div>
 
@@ -378,7 +432,7 @@ function renderApp() {
           </div>
           <div class="global-search-wrap">
             <span class="global-search-icon">${icon('search', 15)}</span>
-            <input type="search" id="global-quick-search" class="global-search-input" placeholder="${isResellerWs ? 'Cari seller MY, customer, tipe HP, IMEI, resi Lalamove...' : 'Cari IMEI, nama pelanggan, atau nomor transaksi...'}" autocomplete="off" />
+            <input type="search" id="global-quick-search" class="global-search-input" placeholder="${isResellerWs ? 'Cari supplier, PJ, tipper, customer, tipe HP, IMEI, no. resi...' : 'Cari IMEI, nama pelanggan, atau nomor transaksi...'}" autocomplete="off" />
             <kbd class="global-search-kbd">Ctrl + K</kbd>
             <div class="global-search-dropdown" id="global-search-results" style="display:none;"></div>
           </div>
@@ -388,7 +442,7 @@ function renderApp() {
           ${
             isResellerWs
               ? `<div class="filter-pill" style="background:var(--tint);border-color:#C7DBFB;color:var(--primary);font-weight:600;font-size:12px;">
-                  ${icon('truck', 14)} <span>List Bawaan &amp; Penjualan</span>
+                  ${icon('truck', 14)} <span>Inventory, Penjualan &amp; Utang</span>
                 </div>`
               : `<label class="filter-pill" title="Filter cabang">
                   ${icon('store', 14)}
@@ -405,7 +459,7 @@ function renderApp() {
 
                 <div class="filter-pill" title="Rentang tanggal periode (Asia/Jakarta)">
                   <input type="date" id="global-start-date" value="${routerState.filters.startDate}" aria-label="Tanggal mulai" />
-                  <span style="color:var(--muted);">–</span>
+                  <span style="color:var(--muted);">-</span>
                   <input type="date" id="global-end-date" value="${routerState.filters.endDate}" aria-label="Tanggal akhir" />
                 </div>
 
@@ -418,7 +472,7 @@ function renderApp() {
                     : ''
                 }`
           }
-          <div class="topbar-avatar-pill" id="topbar-own-profile-btn" style="cursor:pointer;" title="${escapeHTML(user.displayName)} — Klik untuk edit nama & password">
+          <div class="topbar-avatar-pill" id="topbar-own-profile-btn" style="cursor:pointer;" title="${escapeHTML(user.displayName)} - Klik untuk edit nama & password">
             ${escapeHTML((user.displayName || 'U').slice(0, 2).toUpperCase())}
           </div>
         </div>
@@ -618,18 +672,18 @@ function renderApp() {
 
     if (isResellerWs) {
       const rslHits = (engine.state.resellerOrders || [])
-        .filter((r) => `${r.orderCode} ${r.namaSeller} ${r.customerName} ${r.tipeHp} ${r.imei1} ${r.imei2} ${r.noResi || ''} ${r.resiLalamove} ${r.pj} ${r.namaTipper}`.toLowerCase().includes(q))
+        .filter((r) => `${r.orderCode} ${r.batchCode} ${r.namaSeller} ${r.customerName} ${r.tipeHp} ${r.warna} ${r.imei1} ${r.imei2} ${r.noResi || ''} ${r.pj} ${r.namaTipper}`.toLowerCase().includes(q))
         .slice(0, 6);
       if (rslHits.length === 0) {
-        gSearchBox.innerHTML = `<div class="gsearch-empty">Tidak ditemukan order reseller untuk "${escapeHTML(raw)}"</div>`;
+        gSearchBox.innerHTML = `<div class="gsearch-empty">Tidak ditemukan unit reseller untuk "${escapeHTML(raw)}"</div>`;
         gSearchBox.style.display = 'block';
         return;
       }
       gSearchBox.innerHTML = `
-        <div class="gsearch-group-lbl">Order Reseller Malaysia</div>
+        <div class="gsearch-group-lbl">Unit Reseller</div>
         ${rslHits
           .map(
-            (r) => `<button type="button" class="gsearch-item" data-gsearch-nav="reseller" data-gsearch-sub="${r.sold ? 'sold' : 'active'}">
+            (r) => `<button type="button" class="gsearch-item" data-gsearch-nav="reseller" data-gsearch-sub="${r.sold ? 'sales' : 'inventory'}">
               <div><strong>${escapeHTML(r.tipeHp)} ${escapeHTML(r.kapasitas || '')}</strong> · ${escapeHTML(r.customerName || r.namaSeller || '-')}</div>
               <span class="mono" style="color:var(--primary);font-weight:700;">${escapeHTML(r.imei1 || r.orderCode)}</span>
             </button>`

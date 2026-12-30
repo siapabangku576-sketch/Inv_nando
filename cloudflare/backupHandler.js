@@ -47,6 +47,13 @@ export function countOperationalRecords(state) {
     (state.capitalTransactions?.length || 0) +
     (state.stockOpnames?.length || 0) +
     (state.resellerOrders?.length || 0) +
+    (state.resellerDebtPayments?.length || 0) +
+    (state.resellerShippingPayments?.length || 0) +
+    (state.resellerWithdrawals?.length || 0) +
+    (state.resellerExpenses?.length || 0) +
+    (state.resellerStockOpnames?.length || 0) +
+    (state.resellerTransfers?.length || 0) +
+    (state.resellerCapitalTransactions?.length || 0) +
     (state.barters?.length || 0) +
     (state.journalEntries?.length || 0)
   );
@@ -307,7 +314,7 @@ export async function handleBackupSyncApi({
       };
     }
 
-    // LOCK 0C: MANDATORY REVISION — any device that has never hydrated (expectedRevision null/0) CANNOT write over an existing cloud DB
+    // LOCK 0C: MANDATORY REVISION - any device that has never hydrated (expectedRevision null/0) CANNOT write over an existing cloud DB
     if (
       remoteState &&
       (remoteRevision > 0 || remoteCount > 0) &&
@@ -342,7 +349,7 @@ export async function handleBackupSyncApi({
       };
     }
 
-    // LOCK 2: Workspace identity lock — a brand-new local workspace ID can NEVER overwrite a populated cloud workspace
+    // LOCK 2: Workspace identity lock - a brand-new local workspace ID can NEVER overwrite a populated cloud workspace
     if (
       remoteState &&
       remoteCount > 0 &&
@@ -364,7 +371,7 @@ export async function handleBackupSyncApi({
       };
     }
 
-    // LOCK 3: Anti-Mass-Drop Guard — block any sudden massive drop in operational records in a single sync-push
+    // LOCK 3: Anti-Mass-Drop Guard - block any sudden massive drop in operational records in a single sync-push
     const dropAmount = remoteCount - localCount;
     const isMassDrop =
       remoteState &&

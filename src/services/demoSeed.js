@@ -1,5 +1,5 @@
 // ============================================================================
-// iStock — Simulation / Demo Dataset Generator
+// iStock - Simulation / Demo Dataset Generator
 // Explicitly separated from production empty state.
 // Every record is posted through IStockEngine so the double-entry ledger is
 // 100% balanced (Selisih Neraca = Rp0).
@@ -128,7 +128,7 @@ export function createDemoState(baseDate = todayWIB()) {
   engine.addExpenseCategory({ name: 'Maintenance' });
   engine.addExpenseCategory({ name: 'ATK & Lainnya' });
 
-  // 8. Inventory Purchases (Barang Masuk — 4-digit IMEI & Readiness Statuses)
+  // 8. Inventory Purchases (Barang Masuk - 4-digit IMEI & Readiness Statuses)
   const u1 = engine.receiveUnit({
     receivedDate: d(-14),
     modelName: 'iPhone 15 Pro Max',
@@ -255,7 +255,7 @@ export function createDemoState(baseDate = todayWIB()) {
     description: 'Sedang penggantian baterai & pembersihan speaker di teknisi.',
   });
 
-  // Not ready unit (belum siap jual — menunggu QC)
+  // Not ready unit (belum siap jual - menunggu QC)
   engine.receiveUnit({
     receivedDate: d(-2),
     modelName: 'iPhone 15',
@@ -300,7 +300,7 @@ export function createDemoState(baseDate = todayWIB()) {
   });
 
   // 10. Sales, Barter & Settlements
-  // Sale 1: Shopee — Cleared with platform fee Rp385.000
+  // Sale 1: Shopee - Cleared with platform fee Rp385.000
   const sale1 = engine.createSale({
     unitId: u1.id,
     saleDate: d(-10),
@@ -346,7 +346,7 @@ export function createDemoState(baseDate = todayWIB()) {
     paymentReference: 'TRF-BCA-7712',
   });
 
-  // Sale 3: Tokopedia — estimasi cair hari ini d(0) -> akan otomatis cair ke Rekening Utama BCA saat app dibuka!
+  // Sale 3: Tokopedia - estimasi cair hari ini d(0) -> akan otomatis cair ke Rekening Utama BCA saat app dibuka!
   engine.createSale({
     unitId: u3.id,
     saleDate: d(-2),
@@ -392,7 +392,7 @@ export function createDemoState(baseDate = todayWIB()) {
     reference: 'CICIL-2-BCA',
   });
 
-  // Sale 5: TikTok Shop — PENDING (besok cair otomatis: d(1))
+  // Sale 5: TikTok Shop - PENDING (besok cair otomatis: d(1))
   engine.createSale({
     unitId: u6.id,
     saleDate: d(-1),
@@ -486,16 +486,17 @@ export function createDemoState(baseDate = todayWIB()) {
   });
   engine.scanOpnameImei(so.id, '5401');
 
-  // 14. Sample Reseller Orders (Malaysia Import PO & Barang Landing)
+  // 14. Sample Reseller Orders (Per No. Resi -> Sampai Toko & BC/IMEI -> Inventory -> Penjualan & Utang)
   engine.createResellerBatch({
-    entryMode: 'LANDING',
     batchMeta: {
+      noResi: 'RESI-MY-001',
       namaSeller: 'KL Mobile Supply (MY)',
-      tanggalLanding: d(-2),
-      tanggalKirim: d(-1),
+      tanggalKirim: d(-3),
+      tanggalSampai: d(-2),
       pj: 'Raka Pratama',
       namaTipper: 'Fajar Cargo',
-      resiLalamove: 'LLM-8824109',
+      biayaPengirimanTotal: 100_000,
+      arrivedAtStore: true,
     },
     items: [
       {
@@ -504,42 +505,44 @@ export function createDemoState(baseDate = todayWIB()) {
         tipeHp: 'iPhone 16 Pro Max',
         kapasitas: '256 GB',
         warna: 'Desert Titanium',
+        arrivedAtStore: true,
+        isBc: true,
         imei1: '8101',
         imei2: '8102',
         hargaBeli: 19_200_000,
         pajak: 650_000,
-        fee: 350_000,
         hargaJual: 21_500_000,
-        statusLanding: 'SOLD',
+        tanggalJual: d(-1),
+        salePaymentMethod: 'Transfer Bank',
         sold: true,
-        keterangan: 'Unit sudah diterima reseller, lunas transfer.',
+        keterangan: 'Unit BC sudah diterima customer, lunas transfer.',
       },
       {
-        customerName: '',
         tipeHp: 'iPhone 16 Pro',
         kapasitas: '256 GB',
         warna: 'Natural Titanium',
+        arrivedAtStore: true,
+        isBc: false,
+        readinessStatus: 'AVAILABLE',
         imei1: '8201',
         imei2: '8202',
         hargaBeli: 16_800_000,
         pajak: 550_000,
-        fee: 300_000,
-        hargaJual: 18_900_000,
-        statusLanding: 'LANDING',
         sold: false,
-        keterangan: 'Stok sudah landing Jakarta, siap pilih customer reseller.',
+        keterangan: 'Stok sudah sampai toko, siap dijual.',
       },
     ],
   });
 
   engine.createResellerBatch({
-    entryMode: 'PO',
     batchMeta: {
+      noResi: 'RESI-MY-002',
       namaSeller: 'Penang Gadget Hub (MY)',
-      customerName: 'Toko Sinar Cellular',
-      customerPhone: '0812-3300-7711',
+      tanggalKirim: d(-1),
       pj: 'Dina Kusuma',
       namaTipper: 'Bima Jastip',
+      biayaPengirimanTotal: 60_000,
+      arrivedAtStore: false,
     },
     items: [
       {
@@ -548,11 +551,7 @@ export function createDemoState(baseDate = todayWIB()) {
         warna: 'Black Titanium',
         hargaBeli: 15_400_000,
         pajak: 500_000,
-        fee: 250_000,
-        hargaJual: 17_200_000,
-        statusLanding: 'PO',
-        sold: false,
-        keterangan: 'PO 1 unit menunggu jadwal landing minggu ini.',
+        keterangan: 'Barang masih OTW menuju toko.',
       },
     ],
   });

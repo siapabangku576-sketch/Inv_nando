@@ -1,4 +1,4 @@
-// Page: Stock Opname (SO) — Audit Fisik Persediaan iPhone berbasis 4 Digit IMEI
+// Page: Stock Opname (SO) - Audit Fisik Persediaan iPhone berbasis 4 Digit IMEI
 
 import {
   downloadTextFile,
@@ -279,7 +279,7 @@ function openEditOpnameModal(opnameId, engine) {
   const o = engine.state.stockOpnames.find((x) => x.id === opnameId);
   if (!o) return;
   openModal({
-    title: `Edit Info SO — ${o.soNumber}`,
+    title: `Edit Info SO - ${o.soNumber}`,
     bodyHTML: `
       <form id="edit-so-form" class="form-grid">
         <div class="form-field">

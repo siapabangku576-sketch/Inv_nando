@@ -1,4 +1,4 @@
-// Page: Settings — Clean 2-Column Clearday Settings Console (Modal-First CRUD, Zero Inline Form Clutter)
+// Page: Settings - Clean 2-Column Clearday Settings Console (Modal-First CRUD, Zero Inline Form Clutter)
 
 import {
   downloadTextFile,
@@ -162,7 +162,7 @@ function renderBusinessTab(container, engine) {
           <div class="form-field full">
             <label class="checkbox-card" style="background:var(--surface-subtle);border-color:var(--border);">
               <input type="checkbox" name="allowNegativeCash" ${b.allowNegativeCash ? 'checked' : ''} />
-              <span>Izinkan saldo kas/rekening bernilai negatif (overdraft) — biarkan nonaktif untuk kontrol kas ketat.</span>
+              <span>Izinkan saldo kas/rekening bernilai negatif (overdraft) - biarkan nonaktif untuk kontrol kas ketat.</span>
             </label>
           </div>
           <div class="form-field full" style="align-items:flex-end;">
@@ -376,7 +376,7 @@ function renderStoresTab(container, engine) {
       const s = engine.state.stores.find((x) => x.id === btn.dataset.editStore);
       if (!s) return;
       openModal({
-        title: `Edit Cabang — ${s.name}`,
+        title: `Edit Cabang - ${s.name}`,
         size: 'sm',
         bodyHTML: `
           <form id="edit-store-form" class="form-grid">
@@ -899,7 +899,7 @@ function renderPlatformsTab(container, engine) {
       const p = engine.state.platforms.find((x) => x.id === btn.dataset.editPlt);
       if (!p) return;
       openModal({
-        title: `Edit Platform — ${p.name}`,
+        title: `Edit Platform - ${p.name}`,
         size: 'sm',
         bodyHTML: `
           <form id="edit-plt-form" class="form-grid">
@@ -1022,7 +1022,7 @@ function renderPlatformsTab(container, engine) {
       const r = engine.state.settlementRules.find((x) => x.id === btn.dataset.editRule);
       if (!r) return;
       openModal({
-        title: `Edit Aturan — ${pltName(r.platformId)} × ${pmName(r.paymentMethodId)}`,
+        title: `Edit Aturan - ${pltName(r.platformId)} × ${pmName(r.paymentMethodId)}`,
         size: 'sm',
         bodyHTML: `
           <form id="edit-rule-modal" class="form-grid">
@@ -1180,7 +1180,7 @@ function renderAccountsSettingsTab(container, engine) {
       const a = engine.state.accounts.find((x) => x.id === btn.dataset.editAcc);
       if (!a) return;
       openModal({
-        title: `Edit Akun — ${a.name}`,
+        title: `Edit Akun - ${a.name}`,
         size: 'sm',
         bodyHTML: `
           <form id="edit-acc-form" class="form-grid">
@@ -1706,7 +1706,7 @@ function renderUsersTab(container, engine) {
       if (!req) return;
       if (req.type === 'REGISTER') {
         openModal({
-          title: `Setujui Pendaftaran — ${req.displayName}`,
+          title: `Setujui Pendaftaran - ${req.displayName}`,
           size: 'sm',
           bodyHTML: `
             <form id="approve-reg-modal-form" class="form-grid">
@@ -1777,7 +1777,7 @@ function renderUsersTab(container, engine) {
         });
       } else {
         openModal({
-          title: `Setujui Ganti Password — ${req.displayName}`,
+          title: `Setujui Ganti Password - ${req.displayName}`,
           size: 'sm',
           bodyHTML: `
             <form id="approve-pw-modal-form" class="form-grid">
@@ -1827,7 +1827,7 @@ function renderUsersTab(container, engine) {
       const req = allRequests.find((x) => x.id === btn.dataset.rejectReq);
       if (!req) return;
       openModal({
-        title: `Tolak Pengajuan — ${req.displayName}`,
+        title: `Tolak Pengajuan - ${req.displayName}`,
         size: 'sm',
         bodyHTML: `
           <form id="reject-req-modal-form" class="form-grid">
@@ -1953,7 +1953,7 @@ function renderUsersTab(container, engine) {
       const u = engine.state.users.find((x) => x.id === btn.dataset.editUsr);
       if (!u) return;
       openModal({
-        title: `Edit Akun — ${u.displayName}`,
+        title: `Edit Akun - ${u.displayName}`,
         size: 'sm',
         bodyHTML: `
           <form id="edit-usr-form" class="form-grid">

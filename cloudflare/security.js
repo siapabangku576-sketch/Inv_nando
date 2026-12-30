@@ -139,7 +139,7 @@ export function buildSecurityTxtBody(host = 'istock.siapabangku576.workers.dev')
     `Canonical: https://${host}/.well-known/security.txt`,
     'Preferred-Languages: id, en',
     `Expires: ${expires}`,
-    '# Private internal retail ERP application — not affiliated with Apple Inc.',
+    '# Private internal retail ERP application - not affiliated with Apple Inc.',
     '',
   ].join('\n');
 }

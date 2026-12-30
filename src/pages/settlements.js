@@ -1,4 +1,4 @@
-// Page: Settlements (Pencairan Dana Platform — Otomatis Saat Estimasi Cair + Edit/Koreksi CRUD)
+// Page: Settlements (Pencairan Dana Platform - Otomatis Saat Estimasi Cair + Edit/Koreksi CRUD)
 
 import { escapeHTML, formatDateID, formatIDR, formatIDRInput, generateId, parseIDR, todayWIB } from '../utils/format.js';
 import { icon } from '../components/icons.js';
@@ -331,7 +331,7 @@ function openConfirmSettlementModal(paymentId, engine) {
   const idempotencyKey = generateId('stl');
 
   openModal({
-    title: `Konfirmasi Pencairan Dana — ${sale?.saleNumber || ''}`,
+    title: `Konfirmasi Pencairan Dana - ${sale?.saleNumber || ''}`,
     bodyHTML: `
       <form id="confirm-settlement-form">
         <div class="form-grid">

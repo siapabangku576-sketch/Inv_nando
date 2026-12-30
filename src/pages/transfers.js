@@ -1,4 +1,4 @@
-// Mutasi Saldo Antar Akun — Clean Modal Form, Pre-Save Preview, Sortable Table & Full CRUD.
+// Mutasi Saldo Antar Akun - Clean Modal Form, Pre-Save Preview, Sortable Table & Full CRUD.
 
 import { escapeHTML, formatDateID, formatIDR, formatIDRInput, generateId, parseIDR, todayWIB } from '../utils/format.js';
 import { icon } from '../components/icons.js';

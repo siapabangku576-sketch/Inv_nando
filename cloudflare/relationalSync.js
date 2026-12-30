@@ -2,7 +2,7 @@
 // Mirrors live iStock state into ALL 22 relational Supabase tables so every store, account,
 // model, color, dropdown, unit, movement, sale, barter, payment, reseller order, expense,
 // transfer, stock opname, journal entry, and audit log is directly visible & queryable in
-// Supabase Table Editor — while `istock_cloud_state` stays the atomic transactional source.
+// Supabase Table Editor - while `istock_cloud_state` stays the atomic transactional source.
 
 const UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 
@@ -349,14 +349,14 @@ export async function syncStateToRelationalTables(sbUrl, sbSecret, state) {
     });
   results.push(await upsertBatch(sbUrl, sbSecret, 'payments', payments, 'id'));
 
-  // 4. Reseller Orders (NOTE: omit generated column harga_total!)
+  // 4. Reseller Orders (NOTE: omit generated column harga_total = harga_beli + pajak + fee!)
   const resellerOrders = (state.resellerOrders || [])
     .filter((r) => r?.id)
     .map((r) => ({
       id: r.id,
       order_code: String(r.orderCode || `RSL-${r.id}`),
       batch_code: String(r.batchCode || 'BATCH-1'),
-      entry_mode: r.entryMode === 'LANDING' ? 'LANDING' : 'PO',
+      entry_mode: r.arrivedAtStore ? 'LANDING' : 'PO',
       tanggal_kirim: safeDate(r.tanggalKirim, null),
       nama_seller: String(r.namaSeller || '').trim(),
       customer_name: String(r.customerName || '').trim(),
@@ -367,14 +367,14 @@ export async function syncStateToRelationalTables(sbUrl, sbSecret, state) {
       imei1: String(r.imei1 || ''),
       imei2: String(r.imei2 || ''),
       harga_beli: safeInt(r.hargaBeli, 0),
-      tanggal_landing: safeDate(r.tanggalLanding, null),
-      status_landing: String(r.statusLanding || 'PO'),
+      tanggal_landing: safeDate(r.tanggalSampai || r.tanggalLanding, null),
+      status_landing: String(r.readinessStatus || (r.sold ? 'SOLD' : r.arrivedAtStore ? 'AVAILABLE' : 'OTW')),
       pj: String(r.pj || ''),
       nama_tipper: String(r.namaTipper || ''),
       no_resi: String(r.noResi || ''),
       resi_lalamove: String(r.resiLalamove || ''),
       pajak: safeInt(r.pajak, 0),
-      fee: safeInt(r.fee, 0),
+      fee: safeInt(r.biayaPengiriman ?? r.fee, 0),
       tanggal_jual: safeDate(r.tanggalJual, null),
       harga_jual: safeInt(r.hargaJual, 0),
       sold: Boolean(r.sold),

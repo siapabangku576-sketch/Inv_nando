@@ -1,5 +1,5 @@
 // ============================================================================
-// iStock — Core Transactional & Double-Entry Accounting Engine
+// iStock - Core Transactional & Double-Entry Accounting Engine
 // Pure ES module: runs identically in Browser (LocalStorage) & Node.js (Tests).
 // All money values are strict safe integer IDR (never floating point).
 // All financial balances & reports derive from balanced double-entry journals.
@@ -22,6 +22,16 @@ export const COA_CODES = {
 };
 
 export const UNSOLD_UNIT_STATUSES = ['AVAILABLE', 'MAINTENANCE', 'NOT_READY'];
+export const RESELLER_ARRIVED_UNSOLD_STATUSES = ['AVAILABLE', 'MAINTENANCE', 'NOT_READY'];
+export const RESELLER_READINESS_STATUSES = ['OTW', 'AVAILABLE', 'MAINTENANCE', 'NOT_READY', 'SOLD'];
+
+export function splitShippingEvenly(totalCost, count) {
+  const total = Math.max(0, Math.trunc(Number(totalCost) || 0));
+  const n = Math.max(1, Math.trunc(Number(count) || 1));
+  const base = Math.floor(total / n);
+  const rem = total - base * n;
+  return Array.from({ length: n }, (_, idx) => base + (idx < rem ? 1 : 0));
+}
 
 export function createEmptyState(overrides = {}) {
   const businessId = overrides.businessId || generateId('biz');
@@ -43,6 +53,7 @@ export function createEmptyState(overrides = {}) {
       timezone: 'Asia/Jakarta',
       allowNegativeCash: Boolean(overrides.allowNegativeCash),
       lowBalanceThreshold: 0,
+      safeCashReserve: 5_000_000,
     },
     users: [
       {
@@ -94,6 +105,14 @@ export function createEmptyState(overrides = {}) {
     sales: [],
     barters: [],
     resellerOrders: [],
+    resellerDebtPayments: [],
+    resellerShippingPayments: [],
+    resellerWithdrawals: [],
+    resellerExpenses: [],
+    resellerStockOpnames: [],
+    resellerAccounts: [],
+    resellerTransfers: [],
+    resellerCapitalTransactions: [],
     resellerPjs: [],
     resellerTippers: [],
     resellerSuppliers: [],
@@ -123,7 +142,7 @@ export function createEmptyState(overrides = {}) {
     ],
     journalEntries: [],
     auditLogs: [],
-    sequences: { sale: 0, barter: 0, payment: 0, stockOpname: 0, reseller: 0 },
+    sequences: { sale: 0, barter: 0, payment: 0, stockOpname: 0, reseller: 0, resellerStockOpname: 0 },
     createdAt: today,
   };
 
@@ -163,6 +182,14 @@ export class IStockEngine {
       'transfers',
       'stockOpnames',
       'resellerOrders',
+      'resellerDebtPayments',
+      'resellerShippingPayments',
+      'resellerWithdrawals',
+      'resellerExpenses',
+      'resellerStockOpnames',
+      'resellerAccounts',
+      'resellerTransfers',
+      'resellerCapitalTransactions',
       'resellerPjs',
       'resellerTippers',
       'resellerSuppliers',
@@ -186,12 +213,72 @@ export class IStockEngine {
     if (!Array.isArray(this.state.iphoneColors) || this.state.iphoneColors.length === 0) {
       this.state.iphoneColors = empty.iphoneColors;
     }
+    if (!this.state.business || typeof this.state.business !== 'object') {
+      this.state.business = empty.business;
+    }
+    if (typeof this.state.business.safeCashReserve !== 'number' || Number.isNaN(this.state.business.safeCashReserve)) {
+      this.state.business.safeCashReserve = 5_000_000;
+    }
     if (this.state.openingFinance === undefined) this.state.openingFinance = null;
     if (!this.state.sequences) this.state.sequences = { sale: 0, barter: 0, payment: 0, stockOpname: 0, reseller: 0 };
     if (typeof this.state.sequences.payment !== 'number') this.state.sequences.payment = this.state.payments.length;
     if (typeof this.state.sequences.stockOpname !== 'number') this.state.sequences.stockOpname = this.state.stockOpnames.length;
     if (typeof this.state.sequences.barter !== 'number') this.state.sequences.barter = this.state.barters.length;
     if (typeof this.state.sequences.reseller !== 'number') this.state.sequences.reseller = this.state.resellerOrders.length;
+    // Normalize reseller orders for arrival checklist, BC flag, split shipping, Harga Modal, debt flags & readiness status
+    for (const r of this.state.resellerOrders) {
+      if (!r || typeof r !== 'object') continue;
+      const legacyTxt = String(r.statusLanding || '').trim().toLowerCase();
+      const isLegacyNotArrived =
+        legacyTxt.includes('belum') ||
+        legacyTxt === 'po' ||
+        legacyTxt.includes('otw') ||
+        legacyTxt.includes('proses') ||
+        legacyTxt.includes('pending');
+      if (typeof r.arrivedAtStore !== 'boolean') {
+        r.arrivedAtStore = Boolean(
+          r.sold ||
+            (!isLegacyNotArrived &&
+              (Boolean(String(r.tanggalSampai || r.tanggalLanding || '').trim()) || Boolean(legacyTxt)))
+        );
+      }
+      if (r.tanggalSampai === undefined) {
+        r.tanggalSampai = r.arrivedAtStore ? String(r.tanggalLanding || '').trim() : '';
+      }
+      if (typeof r.isBc !== 'boolean') r.isBc = false;
+      if (r.biayaPengiriman === undefined) {
+        r.biayaPengiriman = Math.max(0, Math.trunc(Number(r.fee || 0)));
+      } else {
+        r.biayaPengiriman = Math.max(0, Math.trunc(Number(r.biayaPengiriman || 0)));
+      }
+      if (r.biayaPengirimanTotal === undefined) {
+        r.biayaPengirimanTotal = r.biayaPengiriman;
+      } else {
+        r.biayaPengirimanTotal = Math.max(0, Math.trunc(Number(r.biayaPengirimanTotal || 0)));
+      }
+      r.fee = r.biayaPengiriman;
+      r.hargaBeli = Math.max(0, Math.trunc(Number(r.hargaBeli || 0)));
+      r.pajak = Math.max(0, Math.trunc(Number(r.pajak || 0)));
+      r.hargaModal = r.hargaBeli + r.pajak + r.biayaPengiriman;
+      r.hargaTotal = r.hargaModal;
+      if (r.sold) {
+        r.arrivedAtStore = true;
+        r.readinessStatus = 'SOLD';
+      } else if (!r.arrivedAtStore) {
+        r.readinessStatus = 'OTW';
+      } else if (!RESELLER_ARRIVED_UNSOLD_STATUSES.includes(r.readinessStatus)) {
+        r.readinessStatus = 'AVAILABLE';
+      }
+      r.isSupplierDebt = Boolean(String(r.namaSeller || '').trim() && (r.hargaBeli || 0) > 0);
+      r.isPjDebt = Boolean(String(r.pj || '').trim() && (r.pajak || 0) > 0);
+      if (r.customerAddress === undefined) r.customerAddress = '';
+      if (r.salePaymentMethod === undefined) r.salePaymentMethod = '';
+      if (r.saleNotes === undefined) r.saleNotes = '';
+      if (!Array.isArray(r.salePayments)) r.salePayments = [];
+      if (r.salePaidAmount === undefined) {
+        r.salePaidAmount = r.sold ? Math.max(0, Math.trunc(Number(r.hargaJual || 0))) : 0;
+      }
+    }
     // Ensure staff/admin accounts always have operational edit/delete permissions (without exposing cost/finance)
     for (const u of this.state.users) {
       if (u && u.role !== 'owner') {
@@ -257,7 +344,7 @@ export class IStockEngine {
     const user = this.state.users.find((u) => (u.email || '').toLowerCase() === email && u.isActive);
     if (!user) throw new Error('Akun tidak ditemukan atau sudah dinonaktifkan');
     if (!user.passwordHash || !user.passwordSalt) {
-      throw new Error('Akun ini belum memiliki password — hubungi Master untuk mengatur password');
+      throw new Error('Akun ini belum memiliki password - hubungi Master untuk mengatur password');
     }
     const candidate = hashPassword(password, user.passwordSalt);
     if (candidate !== user.passwordHash) {
@@ -342,7 +429,7 @@ export class IStockEngine {
     if (!cleanEmail || !cleanEmail.includes('@')) throw new Error('Email tidak valid');
     if (pass.length < 6) throw new Error('Password minimal 6 karakter');
     if (this.state.users.some((u) => (u.email || '').toLowerCase() === cleanEmail)) {
-      throw new Error('Email sudah terdaftar — silakan masuk menggunakan akun tersebut');
+      throw new Error('Email sudah terdaftar - silakan masuk menggunakan akun tersebut');
     }
     const resolvedRole = role === 'owner' ? 'owner' : 'staff';
     const salt = generateId('slt');
@@ -540,6 +627,12 @@ export class IStockEngine {
         patch.lowBalanceThreshold !== undefined
           ? Math.max(0, Math.trunc(Number(patch.lowBalanceThreshold) || 0))
           : before.lowBalanceThreshold,
+      safeCashReserve:
+        patch.safeCashReserve !== undefined
+          ? Math.max(0, Math.trunc(Number(patch.safeCashReserve) || 0))
+          : typeof before.safeCashReserve === 'number'
+            ? before.safeCashReserve
+            : 5_000_000,
     });
     this._logAudit('UPDATE_BUSINESS', 'business', this.state.business.id, before, this.state.business);
     this._notify();
@@ -597,7 +690,7 @@ export class IStockEngine {
       this.state.inventoryUnits.some((u) => u.currentStoreId === storeId || u.purchaseStoreId === storeId) ||
       this.state.sales.some((s) => s.storeId === storeId) ||
       this.state.expenses.some((e) => e.storeId === storeId);
-    if (inUse) throw new Error('Cabang masih terhubung ke data unit atau transaksi — nonaktifkan saja');
+    if (inUse) throw new Error('Cabang masih terhubung ke data unit atau transaksi - nonaktifkan saja');
     for (const acc of this.state.accounts || []) {
       if (acc.storeId === storeId) acc.storeId = null;
     }
@@ -653,7 +746,7 @@ export class IStockEngine {
     const model = this.state.productModels.find((m) => m.id === modelId);
     if (!model) throw new Error('Model tidak ditemukan');
     const inUse = this.state.inventoryUnits.some((u) => u.modelName.toLowerCase() === model.name.toLowerCase());
-    if (inUse) throw new Error('Model sedang digunakan oleh unit inventory — nonaktifkan saja');
+    if (inUse) throw new Error('Model sedang digunakan oleh unit inventory - nonaktifkan saja');
     this.state.productModels = this.state.productModels.filter((m) => m.id !== modelId);
     this._logAudit('DELETE_MODEL', 'productModels', modelId, model, null);
     this._notify();
@@ -739,7 +832,7 @@ export class IStockEngine {
     const inUse =
       this.state.payments.some((p) => p.methodId === id) ||
       this.state.inventoryUnits.some((u) => u.purchaseMethodId === id);
-    if (inUse) throw new Error('Metode pembayaran sudah dipakai di transaksi — nonaktifkan saja');
+    if (inUse) throw new Error('Metode pembayaran sudah dipakai di transaksi - nonaktifkan saja');
     this.state.paymentMethods = this.state.paymentMethods.filter((m) => m.id !== id);
     this.state.settlementRules = this.state.settlementRules.filter((r) => r.paymentMethodId !== id);
     this._logAudit('DELETE_PAYMENT_METHOD', 'paymentMethods', id, pm, null);
@@ -829,7 +922,7 @@ export class IStockEngine {
     const inUse =
       this.state.sales.some((s) => s.platformId === platformId) ||
       this.state.payments.some((pay) => pay.platformId === platformId);
-    if (inUse) throw new Error('Platform sudah dipakai di transaksi — nonaktifkan saja');
+    if (inUse) throw new Error('Platform sudah dipakai di transaksi - nonaktifkan saja');
     this.state.platforms = this.state.platforms.filter((x) => x.id !== platformId);
     this.state.settlementRules = this.state.settlementRules.filter((r) => r.platformId !== platformId);
     this._logAudit('DELETE_PLATFORM', 'platforms', platformId, p, null);
@@ -943,7 +1036,7 @@ export class IStockEngine {
       this.state.payments.some((p) => p.targetAccountId === accountId || p.settledAccountId === accountId) ||
       this.state.expenses.some((e) => e.accountId === accountId) ||
       this.state.transfers.some((t) => t.sourceAccountId === accountId || t.destinationAccountId === accountId);
-    if (inUse) throw new Error('Akun kas/rekening sudah dipakai dalam transaksi — nonaktifkan saja');
+    if (inUse) throw new Error('Akun kas/rekening sudah dipakai dalam transaksi - nonaktifkan saja');
     this.state.accounts = this.state.accounts.filter((a) => a.id !== accountId);
     this.state.chartOfAccounts = this.state.chartOfAccounts.filter((c) => c.cashAccountId !== accountId);
     this._logAudit('DELETE_ACCOUNT', 'accounts', accountId, acc, null);
@@ -995,7 +1088,7 @@ export class IStockEngine {
     const cat = this.state.expenseCategories.find((c) => c.id === id);
     if (!cat) throw new Error('Kategori tidak ditemukan');
     if (this.state.expenses.some((e) => e.categoryId === id)) {
-      throw new Error('Kategori sudah dipakai di transaksi pengeluaran — nonaktifkan saja');
+      throw new Error('Kategori sudah dipakai di transaksi pengeluaran - nonaktifkan saja');
     }
     this.state.expenseCategories = this.state.expenseCategories.filter((c) => c.id !== id);
     this._logAudit('DELETE_EXPENSE_CATEGORY', 'expenseCategories', id, cat, null);
@@ -1435,7 +1528,7 @@ export class IStockEngine {
     if (patch.serialNumber !== undefined) unit.serialNumber = String(patch.serialNumber).trim();
     if (patch.batteryHealth !== undefined) {
       const bh = patch.batteryHealth === '' || patch.batteryHealth === null ? null : Math.trunc(Number(patch.batteryHealth));
-      if (bh !== null && (bh < 0 || bh > 100)) throw new Error('Battery health harus 0–100%');
+      if (bh !== null && (bh < 0 || bh > 100)) throw new Error('Battery health harus 0-100%');
       unit.batteryHealth = bh;
     }
     if (patch.photoDataUrl !== undefined) unit.photoDataUrl = sanitizeImageDataUrl(patch.photoDataUrl);
@@ -1501,10 +1594,10 @@ export class IStockEngine {
     if (!unit) throw new Error('Unit tidak ditemukan');
     this._assertStoreAccess(unit.currentStoreId);
     if (unit.status === 'SOLD' || this.state.sales.some((s) => s.unitId === unit.id && s.status === 'ACTIVE')) {
-      throw new Error('Unit yang sudah terjual tidak dapat dihapus — batalkan transaksi penjualannya terlebih dahulu');
+      throw new Error('Unit yang sudah terjual tidak dapat dihapus - batalkan transaksi penjualannya terlebih dahulu');
     }
     if (unit.sourceSaleId && this.state.sales.some((s) => s.id === unit.sourceSaleId && s.status === 'ACTIVE')) {
-      throw new Error('Unit hasil barter ini terikat pada penjualan aktif — batalkan/hapus penjualan barter tersebut terlebih dahulu');
+      throw new Error('Unit hasil barter ini terikat pada penjualan aktif - batalkan/hapus penjualan barter tersebut terlebih dahulu');
     }
 
     this._removeJournalsBySource(unit.id, 'PURCHASE');
@@ -1609,7 +1702,7 @@ export class IStockEngine {
     this._assertStoreAccess(unit.currentStoreId);
 
     if (unit.status !== 'AVAILABLE') {
-      throw new Error('Hanya unit berstatus Siap Jual yang dapat dijual — unit ini sudah terjual atau belum siap jual');
+      throw new Error('Hanya unit berstatus Siap Jual yang dapat dijual - unit ini sudah terjual atau belum siap jual');
     }
     if (this.state.sales.some((s) => s.unitId === unit.id && s.status === 'ACTIVE')) {
       throw new Error('Unit ini sudah memiliki transaksi penjualan aktif');
@@ -1650,7 +1743,7 @@ export class IStockEngine {
           ? null
           : Math.trunc(Number(tradeIn.batteryHealth));
       if (tradeInBH !== null && (tradeInBH < 0 || tradeInBH > 100)) {
-        throw new Error('Battery health unit barter harus 0–100%');
+        throw new Error('Battery health unit barter harus 0-100%');
       }
     }
 
@@ -1813,8 +1906,8 @@ export class IStockEngine {
       sourceType: 'SALE',
       sourceId: sale.id,
       description: isBarter
-        ? `Barter ${saleNumber} — ${cleanCustomer} (${unit.modelName} ↔ ${tradeInUnit.modelName})`
-        : `Penjualan ${saleNumber} — ${cleanCustomer} (${unit.modelName} ${unit.storage})`,
+        ? `Barter ${saleNumber} - ${cleanCustomer} (${unit.modelName} ↔ ${tradeInUnit.modelName})`
+        : `Penjualan ${saleNumber} - ${cleanCustomer} (${unit.modelName} ${unit.storage})`,
       idempotencyKey: idempotencyKey ? `jrn_sale_${idempotencyKey}` : null,
       lines: saleLines,
     });
@@ -1879,7 +1972,7 @@ export class IStockEngine {
 
     if (priceChanged) {
       if (sale.isBarter) {
-        throw new Error('Harga jual transaksi barter tidak diedit langsung — batalkan/hapus dan buat ulang agar nilai barter & kas tetap konsisten');
+        throw new Error('Harga jual transaksi barter tidak diedit langsung - batalkan/hapus dan buat ulang agar nilai barter & kas tetap konsisten');
       }
       this._assertIntegerAmount(patch.salePrice, 'Harga jual');
       const summary = this.getSaleSummary(sale.id);
@@ -1899,7 +1992,7 @@ export class IStockEngine {
           entryDate: sale.saleDate,
           sourceType: 'SALE',
           sourceId: sale.id,
-          description: `Penjualan ${sale.saleNumber} — ${sale.customerName} (${unit?.modelName || ''} ${unit?.storage || ''})`,
+          description: `Penjualan ${sale.saleNumber} - ${sale.customerName} (${unit?.modelName || ''} ${unit?.storage || ''})`,
           lines: [
             { coaCode: COA_CODES.RECEIVABLE, debit: sale.salePrice, credit: 0, storeId: sale.storeId },
             { coaCode: COA_CODES.REVENUE, debit: 0, credit: sale.salePrice, storeId: sale.storeId },
@@ -1926,7 +2019,7 @@ export class IStockEngine {
     if (sale.isBarter && sale.tradeInUnitId) {
       const inUnit = this.state.inventoryUnits.find((u) => u.id === sale.tradeInUnitId);
       if (inUnit && (inUnit.status === 'SOLD' || this.state.sales.some((s) => s.unitId === inUnit.id && s.status === 'ACTIVE'))) {
-        throw new Error('Unit hasil barter sudah terjual — hapus/batalkan penjualan unit hasil barter terlebih dahulu');
+        throw new Error('Unit hasil barter sudah terjual - hapus/batalkan penjualan unit hasil barter terlebih dahulu');
       }
       this.state.stockMovements = this.state.stockMovements.filter((m) => m.unitId !== sale.tradeInUnitId);
       this.state.inventoryUnits = this.state.inventoryUnits.filter((u) => u.id !== sale.tradeInUnitId);
@@ -2541,7 +2634,7 @@ export class IStockEngine {
     if (sale.isBarter && sale.tradeInUnitId) {
       tradeInUnit = this.state.inventoryUnits.find((u) => u.id === sale.tradeInUnitId);
       if (tradeInUnit && (tradeInUnit.status === 'SOLD' || this.state.sales.some((s) => s.unitId === tradeInUnit.id && s.status === 'ACTIVE'))) {
-        throw new Error('Unit barter masuk sudah terjual — batalkan penjualan unit tersebut terlebih dahulu');
+        throw new Error('Unit barter masuk sudah terjual - batalkan penjualan unit tersebut terlebih dahulu');
       }
     }
 
@@ -3256,7 +3349,7 @@ export class IStockEngine {
   }
 
   // --------------------------------------------------------------------------
-  // 7B. STOCK OPNAME (SO) — Physical IMEI Inventory Audit
+  // 7B. STOCK OPNAME (SO) - Physical IMEI Inventory Audit
   // --------------------------------------------------------------------------
   createStockOpname({ storeId = '', opnameDate = todayWIB(), auditorName = '', notes = '' }) {
     if (!this.hasPermission('manageInventory') && !this.hasPermission('performOpname')) {
@@ -3319,7 +3412,7 @@ export class IStockEngine {
   checkOpnameItem(opnameId, unitId, { checkStatus, physicalStatus, notes }) {
     const opname = this.state.stockOpnames.find((o) => o.id === opnameId);
     if (!opname) throw new Error('Sesi Stock Opname tidak ditemukan');
-    if (opname.status === 'COMPLETED') throw new Error('Stock Opname sudah selesai — buka kembali (Reopen) untuk mengedit');
+    if (opname.status === 'COMPLETED') throw new Error('Stock Opname sudah selesai - buka kembali (Reopen) untuk mengedit');
 
     const item = opname.items.find((i) => i.unitId === unitId);
     if (!item) throw new Error('Unit tidak ditemukan dalam sesi SO ini');
@@ -3777,6 +3870,124 @@ export class IStockEngine {
       },
       totalLiabilitasDanEkuitas,
       selisihNeraca,
+    };
+  }
+
+  /**
+   * Simple easy-to-read Neraca summary for Store owners (persis seperti Neraca Reseller):
+   * - Profit & Withdrawals strictly follow the selected date range (resets to Rp0 on next month)
+   * - Pure Prive ONLY (txType === 'DRAWING' && !isLoan) so ADJUSTMENT_OUT and store loans never leak in
+   * - Running Cash, Stock (with unit breakdown), Receivables & Debts carry forward continuously up to endDate
+   */
+  getTokoSimpleSummary({ startDate = null, endDate = null, storeId = '' } = {}) {
+    const cleanStart = startDate || '';
+    const cleanEnd = endDate || '';
+    const asOfDate = cleanEnd || todayWIB();
+    const periodPnl = this.getProfitLossReport({
+      startDate: cleanStart || null,
+      endDate: cleanEnd || null,
+      storeId: storeId || null,
+    });
+
+    const soldCount = (this.state.sales || []).filter((s) => {
+      if (s.status !== 'ACTIVE') return false;
+      if (storeId && s.storeId !== storeId) return false;
+      if (cleanStart && s.saleDate < cleanStart) return false;
+      if (cleanEnd && s.saleDate > cleanEnd) return false;
+      return true;
+    }).length;
+
+    const expenseCount = (this.state.expenses || []).filter((e) => {
+      if (e.status !== 'ACTIVE') return false;
+      if (storeId && e.storeId !== storeId) return false;
+      if (cleanStart && e.expenseDate < cleanStart) return false;
+      if (cleanEnd && e.expenseDate > cleanEnd) return false;
+      return true;
+    }).length;
+
+    const priveRows = (this.state.capitalTransactions || [])
+      .filter((c) => c.txType === 'DRAWING' && !c.isLoan)
+      .filter((c) => (!cleanStart || (c.txDate || '') >= cleanStart) && (!cleanEnd || (c.txDate || '') <= cleanEnd))
+      .sort((a, b) => `${b.txDate || ''}_${b.createdAt || ''}`.localeCompare(`${a.txDate || ''}_${a.createdAt || ''}`));
+    const privePeriode = priveRows.reduce((s, c) => s + Number(c.amount || 0), 0);
+    const sisaKeuntunganPeriode = periodPnl.labaBersih - privePeriode;
+
+    const bs = this.getBalanceSheet(asOfDate);
+    const loanSum = this.getLoanSummary(asOfDate);
+
+    // Unsold inventory breakdown up to asOfDate (matching Reseller's stock breakdown)
+    const soldUnitDates = new Map();
+    for (const s of this.state.sales || []) {
+      if (s.status === 'ACTIVE' && s.unitId && (!soldUnitDates.has(s.unitId) || s.saleDate < soldUnitDates.get(s.unitId))) {
+        soldUnitDates.set(s.unitId, s.saleDate);
+      }
+    }
+    let readyCount = 0;
+    let persediaanReady = 0;
+    let otherStockCount = 0;
+    let persediaanOther = 0;
+    for (const u of this.state.inventoryUnits || []) {
+      if (storeId && u.currentStoreId !== storeId) continue;
+      if (u.receivedDate && u.receivedDate > asOfDate) continue;
+      const soldDate = soldUnitDates.get(u.id);
+      if (soldDate && soldDate <= asOfDate) continue;
+      if (u.status === 'SOLD' && !soldDate) continue;
+      const price = Number(u.purchasePrice || 0);
+      if (u.status === 'MAINTENANCE' || u.status === 'NOT_READY') {
+        otherStockCount += 1;
+        persediaanOther += price;
+      } else {
+        readyCount += 1;
+        persediaanReady += price;
+      }
+    }
+    const totalStockCount = readyCount + otherStockCount;
+    const unitStockValue = persediaanReady + persediaanOther;
+    const openingInvDiff = Math.max(0, bs.aset.persediaan - unitStockValue);
+
+    const cadanganKasToko = Math.max(0, Math.trunc(Number(this.state.business?.safeCashReserve ?? 5_000_000)));
+    const kasReal = Math.max(0, bs.aset.kasDanRekening);
+    const kasBebas = Math.max(0, kasReal - cadanganKasToko - Math.max(0, bs.liabilitas.utang));
+    const batasAmanAmbil = Math.max(0, Math.min(sisaKeuntunganPeriode, kasBebas));
+    const untungNyangkutDiStok = Math.max(0, sisaKeuntunganPeriode - kasReal);
+    const untungDitahanUntukPegangan = Math.max(0, sisaKeuntunganPeriode - batasAmanAmbil - untungNyangkutDiStok);
+    const sisaKasSetelahTarikAman = bs.aset.kasDanRekening - batasAmanAmbil;
+
+    return {
+      startDate: cleanStart,
+      endDate: cleanEnd,
+      asOfDate,
+      unitCount: soldCount,
+      expenseCount,
+      periodPnl,
+      priveRows,
+      privePeriode,
+      sisaKeuntunganPeriode,
+      safeWithdraw: {
+        cadanganKasToko,
+        kasBebas,
+        batasAmanAmbil,
+        untungNyangkutDiStok,
+        untungDitahanUntukPegangan,
+        sisaKasSetelahTarikAman,
+      },
+      running: {
+        asOfDate,
+        kasDanRekening: bs.aset.kasDanRekening,
+        persediaan: bs.aset.persediaan,
+        readyCount,
+        persediaanReady,
+        otherStockCount,
+        persediaanOther,
+        totalStockCount,
+        openingInvDiff,
+        danaTertahan: bs.aset.danaTertahan,
+        piutangPelanggan: bs.aset.piutangPelanggan,
+        totalHarta: bs.aset.totalAset,
+        remainingLoan: loanSum.remainingLoan,
+        utangUsaha: bs.liabilitas.utang,
+        modalDisetor: bs.ekuitas.modalDisetor,
+      },
     };
   }
 
@@ -4298,7 +4509,7 @@ export class IStockEngine {
     return sale;
   }
 
-  // Dedicated Reseller Workspace (PO Malaysia & Barang Landing -> Assign Customer)
+  // Dedicated Reseller Workspace: List Barang -> Ceklis Sampai Toko (BC + IMEI) -> Inventory -> Penjualan & Utang PJ/Supplier
   createResellerBatch({ entryMode = 'PO', batchMeta = {}, items = [] }) {
     this._assertPermission('manageSales', 'Anda tidak memiliki izin mencatat data Reseller');
     if (!Array.isArray(items) || items.length === 0) {
@@ -4306,37 +4517,80 @@ export class IStockEngine {
     }
     const today = todayWIB();
     const batchCode = `RSB-${today.replace(/-/g, '')}-${String(Math.floor(Math.random() * 900) + 100)}`;
+    const hasBatchShipping =
+      batchMeta.biayaPengirimanTotal !== undefined &&
+      batchMeta.biayaPengirimanTotal !== null &&
+      batchMeta.biayaPengirimanTotal !== '';
+    const rawBatchShipping = hasBatchShipping ? Number(batchMeta.biayaPengirimanTotal) : 0;
+    this._assertIntegerAmount(rawBatchShipping, 'Biaya Pengiriman', { allowZero: true });
+    const shippingShares = hasBatchShipping ? splitShippingEvenly(rawBatchShipping, items.length) : [];
+    const computedBatchShippingTotal = hasBatchShipping
+      ? rawBatchShipping
+      : items.reduce((s, raw) => s + Math.max(0, Math.trunc(Number(raw.biayaPengiriman ?? raw.fee ?? 0))), 0);
+
     const created = [];
 
-    for (const raw of items) {
+    for (let idx = 0; idx < items.length; idx++) {
+      const raw = items[idx];
       const tipeHp = String(raw.tipeHp || '').trim();
       if (!tipeHp) throw new Error('Tipe HP wajib diisi pada setiap baris unit');
 
       const hargaBeli = Number(raw.hargaBeli ?? raw.hargaTake ?? 0);
       const pajak = Number(raw.pajak || 0);
-      const fee = Number(raw.fee || 0);
+      const biayaPengiriman =
+        raw.biayaPengiriman !== undefined
+          ? Number(raw.biayaPengiriman)
+          : hasBatchShipping
+            ? shippingShares[idx]
+            : Number(raw.fee || 0);
       const hargaJual = Number(raw.hargaJual || 0);
       this._assertIntegerAmount(hargaBeli, 'Harga Take', { allowZero: true });
       this._assertIntegerAmount(pajak, 'Pajak', { allowZero: true });
-      this._assertIntegerAmount(fee, 'Fee', { allowZero: true });
+      this._assertIntegerAmount(biayaPengiriman, 'Biaya Pengiriman', { allowZero: true });
       this._assertIntegerAmount(hargaJual, 'Harga Jual', { allowZero: true });
 
-      this.state.sequences.reseller = (this.state.sequences.reseller || 0) + 1;
-      const orderCode = `RS-${today.replace(/-/g, '')}-${String(this.state.sequences.reseller).padStart(4, '0')}`;
-      const hargaTotal = hargaBeli + pajak + fee;
+      const pjVal = String(raw.pj ?? batchMeta.pj ?? '').trim();
+      const tipperVal = String(raw.namaTipper ?? batchMeta.namaTipper ?? '').trim();
+      const supplierVal = String(raw.namaSeller ?? batchMeta.namaSeller ?? '').trim();
+
+      const isSupplierDebt = Boolean(supplierVal && hargaBeli > 0);
+      const isPjDebt = Boolean(pjVal && pajak > 0);
+
       const sold = Boolean(raw.sold);
+      const arrivedAtStore = sold
+        ? true
+        : raw.arrivedAtStore !== undefined
+          ? Boolean(raw.arrivedAtStore)
+          : batchMeta.arrivedAtStore !== undefined
+            ? Boolean(batchMeta.arrivedAtStore)
+            : entryMode === 'LANDING';
+
+      const imei1 = arrivedAtStore ? String(raw.imei1 || '').trim() : '';
+      const imei2 = arrivedAtStore ? String(raw.imei2 || '').trim() : '';
+      const isBc = arrivedAtStore ? Boolean(raw.isBc) : false;
+      const tanggalSampai = arrivedAtStore
+        ? String(raw.tanggalSampai || batchMeta.tanggalSampai || raw.tanggalLanding || batchMeta.tanggalLanding || today).trim()
+        : '';
+
+      const readinessStatus = sold
+        ? 'SOLD'
+        : !arrivedAtStore
+          ? 'OTW'
+          : RESELLER_ARRIVED_UNSOLD_STATUSES.includes(raw.readinessStatus)
+            ? raw.readinessStatus
+            : 'AVAILABLE';
+
       const statusLanding =
         raw.statusLanding !== undefined
           ? String(raw.statusLanding ?? '').trim()
           : sold
             ? 'SOLD'
-            : entryMode === 'LANDING'
-              ? 'LANDING'
+            : arrivedAtStore
+              ? entryMode === 'LANDING'
+                ? 'LANDING'
+                : readinessStatus
               : 'PO';
 
-      const pjVal = String(raw.pj || batchMeta.pj || '').trim();
-      const tipperVal = String(raw.namaTipper || batchMeta.namaTipper || '').trim();
-      const supplierVal = String(raw.namaSeller || batchMeta.namaSeller || '').trim();
       if (pjVal && !this.state.resellerPjs.includes(pjVal)) {
         this.state.resellerPjs.push(pjVal);
       }
@@ -4347,32 +4601,58 @@ export class IStockEngine {
         this.state.resellerSuppliers.push(supplierVal);
       }
 
+      this.state.sequences.reseller = (this.state.sequences.reseller || 0) + 1;
+      const orderCode = `RS-${today.replace(/-/g, '')}-${String(this.state.sequences.reseller).padStart(4, '0')}`;
+      const hargaModal = hargaBeli + pajak + biayaPengiriman;
+      const tanggalJual = String(raw.tanggalJual || batchMeta.tanggalJual || (sold ? today : '')).trim();
+      const salePaidAmount = sold
+        ? Math.max(0, Math.trunc(Number(raw.salePaidAmount ?? hargaJual)))
+        : 0;
+      const salePaymentMethod = String(raw.salePaymentMethod || batchMeta.salePaymentMethod || '').trim();
+
       const row = {
         id: generateId('rsl'),
         orderCode,
         batchCode,
-        entryMode: entryMode === 'LANDING' ? 'LANDING' : 'PO',
-        tanggalKirim: String(raw.tanggalKirim || batchMeta.tanggalKirim || '').trim(),
-        tanggalJual: String(raw.tanggalJual || batchMeta.tanggalJual || (sold ? today : '')).trim(),
-        namaSeller: String(raw.namaSeller || batchMeta.namaSeller || '').trim(),
+        entryMode: arrivedAtStore ? 'LANDING' : 'PO',
+        tanggalKirim: String(raw.tanggalKirim || batchMeta.tanggalKirim || today).trim(),
+        tanggalSampai,
+        tanggalLanding: tanggalSampai,
+        arrivedAtStore,
+        isBc,
+        readinessStatus,
+        statusLanding,
+        tanggalJual,
+        namaSeller: supplierVal,
         customerName: String(raw.customerName || batchMeta.customerName || '').trim(),
         customerPhone: String(raw.customerPhone || batchMeta.customerPhone || '').trim(),
+        customerAddress: String(raw.customerAddress || batchMeta.customerAddress || '').trim(),
         tipeHp,
         kapasitas: String(raw.kapasitas || '').trim(),
         warna: String(raw.warna || '').trim(),
-        imei1: String(raw.imei1 || '').trim(),
-        imei2: String(raw.imei2 || '').trim(),
+        imei1,
+        imei2,
         hargaBeli,
-        tanggalLanding: String(raw.tanggalLanding || batchMeta.tanggalLanding || '').trim(),
-        statusLanding,
+        pajak,
+        biayaPengiriman,
+        biayaPengirimanTotal: computedBatchShippingTotal,
+        fee: biayaPengiriman,
+        hargaModal,
+        hargaTotal: hargaModal,
+        isSupplierDebt,
+        isPjDebt,
         pj: pjVal,
         namaTipper: tipperVal,
         noResi: String(raw.noResi || batchMeta.noResi || '').trim(),
         resiLalamove: String(raw.resiLalamove || batchMeta.resiLalamove || '').trim(),
-        pajak,
-        fee,
-        hargaTotal,
         hargaJual,
+        salePaymentMethod,
+        salePaidAmount,
+        saleNotes: String(raw.saleNotes || '').trim(),
+        salePayments:
+          sold && salePaidAmount > 0
+            ? [{ id: generateId('rsp'), date: tanggalJual || today, amount: salePaidAmount, method: salePaymentMethod, notes: 'Pembayaran awal' }]
+            : [],
         sold,
         keterangan: String(raw.keterangan || batchMeta.keterangan || '').trim(),
         createdBy: this.getCurrentUser().id,
@@ -4383,9 +4663,514 @@ export class IStockEngine {
       created.push(row);
     }
 
-    this._logAudit('CREATE_RESELLER_BATCH', 'reseller', batchCode, null, { count: created.length, entryMode });
+    this._logAudit('CREATE_RESELLER_BATCH', 'reseller', batchCode, null, {
+      count: created.length,
+      biayaPengirimanTotal: computedBatchShippingTotal,
+    });
     this._notify();
     return created;
+  }
+
+  /**
+   * Create 1 or more Shipment Cards in a single submission.
+   * Each card can either join an existing No. Resi (from DB or an earlier card) or create a new No. Resi.
+   * Biaya Pengiriman for each No. Resi is split evenly across ALL units belonging to that No. Resi.
+   */
+  createResellerShipments(cards = []) {
+    this._assertPermission('manageSales', 'Anda tidak memiliki izin mencatat data Reseller');
+    if (!Array.isArray(cards) || cards.length === 0) {
+      throw new Error('Minimal 1 card pengiriman wajib diisi');
+    }
+
+    const today = todayWIB();
+
+    // Upfront validation for immediate shipping account deductions (keep state atomic if balance insufficient)
+    const plannedShipByAcc = new Map();
+    const seenResiPre = new Map();
+    for (let cIdx = 0; cIdx < cards.length; cIdx++) {
+      const card = cards[cIdx];
+      const rawResi = String(card.noResi || '').trim() || `__auto_${cIdx}`;
+      const rNorm = rawResi.toLowerCase();
+      const cShip = Number(card.biayaPengirimanTotal || 0);
+      this._assertIntegerAmount(cShip, 'Biaya Pengiriman', { allowZero: true });
+      const accId = String(card.shippingAccountId || '').trim();
+      if (!seenResiPre.has(rNorm)) {
+        seenResiPre.set(rNorm, { shippingTotal: cShip, shippingAccountId: accId });
+      } else if (card.addToShipping && cShip > 0) {
+        const prev = seenResiPre.get(rNorm);
+        prev.shippingTotal += cShip;
+        if (!prev.shippingAccountId && accId) prev.shippingAccountId = accId;
+      }
+    }
+    for (const [rNorm, info] of seenResiPre.entries()) {
+      if (!info.shippingAccountId || info.shippingTotal <= 0) continue;
+      const acc = (this.state.resellerAccounts || []).find((a) => a.id === info.shippingAccountId && a.isActive);
+      if (!acc) throw new Error('Rekening Reseller untuk bayar ongkir tidak valid');
+      const alreadyPaid = (this.state.resellerShippingPayments || [])
+        .filter((p) => String(p.noResi || '').trim().toLowerCase() === rNorm)
+        .reduce((s, p) => s + Number(p.amount || 0), 0);
+      const toPay = Math.max(0, info.shippingTotal - alreadyPaid);
+      if (toPay > 0) {
+        plannedShipByAcc.set(acc.id, (plannedShipByAcc.get(acc.id) || 0) + toPay);
+      }
+    }
+    if (!this.state.business.allowNegativeCash) {
+      for (const [accId, needed] of plannedShipByAcc.entries()) {
+        const acc = (this.state.resellerAccounts || []).find((a) => a.id === accId);
+        const bal = this.getResellerAccountBalance(accId);
+        if (bal < needed) {
+          throw new Error(
+            `Saldo ${acc?.name || 'Rekening Reseller'} tidak mencukupi untuk bayar ongkir Rp${needed.toLocaleString('id-ID')} (Saldo: Rp${bal.toLocaleString('id-ID')})`
+          );
+        }
+      }
+    }
+
+    const createdAll = [];
+    const touchedResiTotals = new Map(); // normalizedResi -> { resiDisplay, batchCode, shippingTotal }
+
+    for (let cIdx = 0; cIdx < cards.length; cIdx++) {
+      const card = cards[cIdx];
+      const items = Array.isArray(card.items) ? card.items : [];
+      if (items.length === 0) {
+        throw new Error(`Card Pengiriman #${cIdx + 1} wajib memiliki minimal 1 unit HP`);
+      }
+
+      const rawResi = String(card.noResi || '').trim();
+      const generatedCode = `RSB-${today.replace(/-/g, '')}-${String(Math.floor(Math.random() * 900) + 100)}`;
+      const resiDisplay = rawResi || generatedCode;
+      const resiNorm = resiDisplay.toLowerCase();
+
+      // Check whether this No. Resi already exists in DB or in an earlier card of this submission
+      const existingInDb = (this.state.resellerOrders || []).filter(
+        (r) => String(r.noResi || r.batchCode || '').trim().toLowerCase() === resiNorm
+      );
+      const existingTouched = touchedResiTotals.get(resiNorm);
+
+      let resolvedBatchCode;
+      if (existingTouched) {
+        resolvedBatchCode = existingTouched.batchCode;
+      } else if (existingInDb.length > 0) {
+        resolvedBatchCode = existingInDb[0].batchCode || generatedCode;
+      } else {
+        resolvedBatchCode = generatedCode;
+      }
+
+      const cardShip = Number(card.biayaPengirimanTotal || 0);
+      this._assertIntegerAmount(cardShip, 'Biaya Pengiriman', { allowZero: true });
+
+      if (!existingTouched) {
+        const dbShipTotal =
+          existingInDb.length > 0
+            ? existingInDb[0].biayaPengirimanTotal ||
+              existingInDb.reduce((s, r) => s + Number(r.biayaPengiriman ?? r.fee ?? 0), 0)
+            : 0;
+        const resolvedShipTotal =
+          card.biayaPengirimanTotal !== undefined && card.biayaPengirimanTotal !== null && card.biayaPengirimanTotal !== ''
+            ? cardShip
+            : dbShipTotal;
+        touchedResiTotals.set(resiNorm, {
+          resiDisplay: existingInDb[0]?.noResi || resiDisplay,
+          batchCode: resolvedBatchCode,
+          shippingTotal: resolvedShipTotal,
+          shippingAccountId: String(card.shippingAccountId || '').trim(),
+          shippingDate: String(card.tanggalKirim || today).trim(),
+        });
+      } else if (card.addToShipping && cardShip > 0) {
+        existingTouched.shippingTotal += cardShip;
+        if (!existingTouched.shippingAccountId && card.shippingAccountId) {
+          existingTouched.shippingAccountId = String(card.shippingAccountId).trim();
+        }
+      }
+
+      const pjVal = String(card.pj || '').trim();
+      const tipperVal = String(card.namaTipper || '').trim();
+      const supplierVal = String(card.namaSeller || '').trim();
+      const tanggalKirim = String(card.tanggalKirim || today).trim();
+      const keterangan = String(card.keterangan || '').trim();
+
+      if (pjVal && !this.state.resellerPjs.includes(pjVal)) this.state.resellerPjs.push(pjVal);
+      if (tipperVal && !this.state.resellerTippers.includes(tipperVal)) this.state.resellerTippers.push(tipperVal);
+      if (supplierVal && !this.state.resellerSuppliers.includes(supplierVal)) this.state.resellerSuppliers.push(supplierVal);
+
+      for (const raw of items) {
+        const tipeHp = String(raw.tipeHp || '').trim();
+        if (!tipeHp) throw new Error('Tipe HP wajib diisi pada setiap unit');
+        const hargaBeli = Number(raw.hargaBeli ?? raw.hargaTake ?? 0);
+        const pajak = Number(raw.pajak || 0);
+        this._assertIntegerAmount(hargaBeli, 'Harga Take', { allowZero: true });
+        this._assertIntegerAmount(pajak, 'Pajak', { allowZero: true });
+
+        this.state.sequences.reseller = (this.state.sequences.reseller || 0) + 1;
+        const orderCode = `RS-${today.replace(/-/g, '')}-${String(this.state.sequences.reseller).padStart(4, '0')}`;
+        const finalResi = touchedResiTotals.get(resiNorm).resiDisplay;
+
+        const row = {
+          id: generateId('rsl'),
+          orderCode,
+          batchCode: resolvedBatchCode,
+          entryMode: 'PO',
+          tanggalKirim,
+          tanggalSampai: '',
+          tanggalLanding: '',
+          arrivedAtStore: false,
+          isBc: false,
+          readinessStatus: 'OTW',
+          statusLanding: 'OTW',
+          tanggalJual: '',
+          namaSeller: supplierVal,
+          customerName: '',
+          customerPhone: '',
+          customerAddress: '',
+          tipeHp,
+          kapasitas: String(raw.kapasitas || '').trim(),
+          warna: String(raw.warna || '').trim(),
+          imei1: '',
+          imei2: '',
+          hargaBeli,
+          pajak,
+          biayaPengiriman: 0,
+          biayaPengirimanTotal: 0,
+          fee: 0,
+          hargaModal: hargaBeli + pajak,
+          hargaTotal: hargaBeli + pajak,
+          isSupplierDebt: Boolean(supplierVal && hargaBeli > 0),
+          isPjDebt: Boolean(pjVal && pajak > 0),
+          pj: pjVal,
+          namaTipper: tipperVal,
+          noResi: finalResi,
+          resiLalamove: '',
+          hargaJual: 0,
+          salePaymentMethod: '',
+          salePaidAmount: 0,
+          saleNotes: '',
+          salePayments: [],
+          sold: false,
+          keterangan,
+          createdBy: this.getCurrentUser()?.id || null,
+          createdAt: new Date().toISOString(),
+          updatedAt: new Date().toISOString(),
+        };
+        this.state.resellerOrders.push(row);
+        createdAll.push(row);
+      }
+    }
+
+    // Evenly distribute Biaya Pengiriman across ALL units in each touched No. Resi
+    const nowIso = new Date().toISOString();
+    for (const [resiNorm, info] of touchedResiTotals.entries()) {
+      const groupRows = this.state.resellerOrders.filter(
+        (r) => String(r.noResi || r.batchCode || '').trim().toLowerCase() === resiNorm
+      );
+      if (groupRows.length === 0) continue;
+      const shares = splitShippingEvenly(info.shippingTotal, groupRows.length);
+      groupRows.forEach((r, idx) => {
+        r.biayaPengirimanTotal = info.shippingTotal;
+        r.biayaPengiriman = shares[idx];
+        r.fee = shares[idx];
+        r.hargaModal = r.hargaBeli + r.pajak + r.biayaPengiriman;
+        r.hargaTotal = r.hargaModal;
+        r.updatedAt = nowIso;
+      });
+
+      if (info.shippingAccountId && info.shippingTotal > 0) {
+        const acc = (this.state.resellerAccounts || []).find((a) => a.id === info.shippingAccountId && a.isActive);
+        if (acc) {
+          if (!Array.isArray(this.state.resellerShippingPayments)) this.state.resellerShippingPayments = [];
+          const alreadyPaid = this.state.resellerShippingPayments
+            .filter((p) => String(p.noResi || '').trim().toLowerCase() === resiNorm)
+            .reduce((s, p) => s + Number(p.amount || 0), 0);
+          const toPay = Math.max(0, info.shippingTotal - alreadyPaid);
+          if (toPay > 0) {
+            this.state.resellerShippingPayments.push({
+              id: generateId('rshp'),
+              noResi: info.resiDisplay,
+              paymentDate: info.shippingDate || today,
+              amount: toPay,
+              accountId: acc.id,
+              paymentMethod: acc.name,
+              notes: `Bayar ongkir langsung saat input Resi ${info.resiDisplay}`,
+              createdBy: this.getCurrentUser()?.id || null,
+              createdAt: nowIso,
+            });
+          }
+        }
+      }
+    }
+
+    this._logAudit('CREATE_RESELLER_SHIPMENTS', 'reseller', `${cards.length}_cards`, null, {
+      cardCount: cards.length,
+      unitCount: createdAll.length,
+      resis: [...touchedResiTotals.values()].map((x) => x.resiDisplay),
+    });
+    this._notify();
+    return createdAll;
+  }
+
+  /**
+   * Mark arrival & fill BC + IMEI 1/2 for all units inside a No. Resi (per-resi checklist + arrival date).
+   */
+  markResellerResiArrived({ resiKey, tanggalSampai = todayWIB(), units = [] }) {
+    this._assertPermission('manageSales', 'Anda tidak memiliki izin mengubah status barang Reseller');
+    const cleanResi = String(resiKey || '').trim();
+    if (!cleanResi) throw new Error('No. Resi wajib diisi');
+    if (tanggalSampai) this._assertDate(tanggalSampai, 'Tanggal sampai toko');
+
+    const nowIso = new Date().toISOString();
+    const updated = [];
+
+    for (const spec of units) {
+      const row = (this.state.resellerOrders || []).find((r) => r.id === spec.id);
+      if (!row || row.sold) continue;
+      const arrived = Boolean(spec.arrivedAtStore);
+      if (arrived) {
+        row.arrivedAtStore = true;
+        row.tanggalSampai = String(tanggalSampai || row.tanggalSampai || todayWIB()).trim();
+        row.tanggalLanding = row.tanggalSampai;
+        row.isBc = Boolean(spec.isBc);
+        row.imei1 = String(spec.imei1 || '').trim();
+        row.imei2 = String(spec.imei2 || '').trim();
+        row.readinessStatus = RESELLER_ARRIVED_UNSOLD_STATUSES.includes(spec.readinessStatus)
+          ? spec.readinessStatus
+          : RESELLER_ARRIVED_UNSOLD_STATUSES.includes(row.readinessStatus)
+            ? row.readinessStatus
+            : 'AVAILABLE';
+        row.statusLanding = row.readinessStatus;
+        row.entryMode = 'LANDING';
+      } else {
+        row.arrivedAtStore = false;
+        row.tanggalSampai = '';
+        row.tanggalLanding = '';
+        row.isBc = false;
+        row.imei1 = '';
+        row.imei2 = '';
+        row.readinessStatus = 'OTW';
+        row.statusLanding = 'OTW';
+        row.entryMode = 'PO';
+      }
+      row.updatedAt = nowIso;
+      updated.push(row);
+    }
+
+    this._logAudit('MARK_RESELLER_RESI_ARRIVED', 'reseller', cleanResi, null, {
+      resiKey: cleanResi,
+      tanggalSampai,
+      count: updated.length,
+    });
+    this._notify();
+    return updated;
+  }
+
+  markResellerUnitArrived(
+    id,
+    { arrivedAtStore = true, tanggalSampai = todayWIB(), isBc = false, imei1 = '', imei2 = '', readinessStatus = 'AVAILABLE' } = {}
+  ) {
+    this._assertPermission('manageSales', 'Anda tidak memiliki izin mengubah status barang Reseller');
+    const row = this.state.resellerOrders.find((r) => r.id === id);
+    if (!row) throw new Error('Data reseller tidak ditemukan');
+    if (row.sold && !arrivedAtStore) {
+      throw new Error('Unit yang sudah terjual tidak dapat dibatalkan status sampai tokonya');
+    }
+    const before = { ...row };
+    if (arrivedAtStore) {
+      row.arrivedAtStore = true;
+      row.tanggalSampai = String(tanggalSampai || row.tanggalSampai || todayWIB()).trim();
+      row.tanggalLanding = row.tanggalSampai;
+      row.isBc = Boolean(isBc);
+      row.imei1 = String(imei1 !== undefined ? imei1 : row.imei1 || '').trim();
+      row.imei2 = String(imei2 !== undefined ? imei2 : row.imei2 || '').trim();
+      if (!row.sold) {
+        row.readinessStatus = RESELLER_ARRIVED_UNSOLD_STATUSES.includes(readinessStatus)
+          ? readinessStatus
+          : RESELLER_ARRIVED_UNSOLD_STATUSES.includes(row.readinessStatus)
+            ? row.readinessStatus
+            : 'AVAILABLE';
+        row.statusLanding = row.readinessStatus;
+      }
+      row.entryMode = 'LANDING';
+    } else {
+      row.arrivedAtStore = false;
+      row.tanggalSampai = '';
+      row.tanggalLanding = '';
+      row.isBc = false;
+      row.imei1 = '';
+      row.imei2 = '';
+      row.readinessStatus = 'OTW';
+      row.statusLanding = 'OTW';
+      row.entryMode = 'PO';
+    }
+    row.updatedAt = new Date().toISOString();
+    this._logAudit('MARK_RESELLER_ARRIVED', 'reseller', id, before, row);
+    this._notify();
+    return row;
+  }
+
+  updateResellerReadiness(id, readinessStatus) {
+    this._assertPermission('manageSales', 'Anda tidak memiliki izin mengubah status kesiapan unit Reseller');
+    const row = this.state.resellerOrders.find((r) => r.id === id);
+    if (!row) throw new Error('Data reseller tidak ditemukan');
+    if (row.sold) throw new Error('Status unit yang sudah terjual tidak dapat diubah langsung');
+    if (!row.arrivedAtStore) {
+      throw new Error('Ceklis barang Sampai Toko terlebih dahulu sebelum mengatur status kesiapan');
+    }
+    if (!RESELLER_ARRIVED_UNSOLD_STATUSES.includes(readinessStatus)) {
+      throw new Error('Status kesiapan harus Siap Jual, Maintenance, atau Belum Siap Jual');
+    }
+    const before = { readinessStatus: row.readinessStatus };
+    row.readinessStatus = readinessStatus;
+    row.statusLanding = readinessStatus;
+    row.updatedAt = new Date().toISOString();
+    this._logAudit('UPDATE_RESELLER_READINESS', 'reseller', id, before, { readinessStatus });
+    this._notify();
+    return row;
+  }
+
+  updateResellerBatchShipping(batchOrResiKey, biayaPengirimanTotal) {
+    this._assertPermission('manageSales', 'Anda tidak memiliki izin mengubah biaya pengiriman');
+    const total = Number(biayaPengirimanTotal || 0);
+    this._assertIntegerAmount(total, 'Biaya Pengiriman', { allowZero: true });
+    const keyLower = String(batchOrResiKey || '').trim().toLowerCase();
+    const rows = this.state.resellerOrders.filter(
+      (r) =>
+        String(r.noResi || '').trim().toLowerCase() === keyLower ||
+        String(r.batchCode || '').trim().toLowerCase() === keyLower
+    );
+    if (rows.length === 0) throw new Error('Pengiriman / No. Resi tidak ditemukan');
+    const shares = splitShippingEvenly(total, rows.length);
+    const nowIso = new Date().toISOString();
+    rows.forEach((r, idx) => {
+      r.biayaPengirimanTotal = total;
+      r.biayaPengiriman = shares[idx];
+      r.fee = shares[idx];
+      r.hargaModal = r.hargaBeli + r.pajak + r.biayaPengiriman;
+      r.hargaTotal = r.hargaModal;
+      r.updatedAt = nowIso;
+    });
+    this._logAudit('UPDATE_RESELLER_SHIPPING', 'reseller', batchOrResiKey, null, {
+      biayaPengirimanTotal: total,
+      unitCount: rows.length,
+    });
+    this._notify();
+    return rows;
+  }
+
+  sellResellerUnit(
+    id,
+    {
+      customerName,
+      customerPhone = '',
+      customerAddress = '',
+      tanggalJual = todayWIB(),
+      hargaJual,
+      salePaymentMethod = '',
+      salePaidAmount = null,
+      saleAccountId = '',
+      saleNotes = '',
+      noResi = undefined,
+    }
+  ) {
+    this._assertPermission('manageSales', 'Anda tidak memiliki izin mencatat penjualan Reseller');
+    const row = this.state.resellerOrders.find((r) => r.id === id);
+    if (!row) throw new Error('Unit reseller tidak ditemukan');
+    if (row.sold) throw new Error('Unit ini sudah terjual');
+    if (!row.arrivedAtStore) {
+      throw new Error('Unit masih OTW - ceklis Sampai Toko dan isi IMEI terlebih dahulu sebelum dijual');
+    }
+    if (row.readinessStatus !== 'AVAILABLE') {
+      throw new Error('Hanya unit berstatus Siap Jual yang bisa dijual. Ubah status di Inventory Reseller terlebih dahulu.');
+    }
+    const cleanCustomer = String(customerName || '').trim();
+    if (!cleanCustomer) throw new Error('Nama customer wajib diisi');
+    this._assertDate(tanggalJual, 'Tanggal jual');
+    const price = Number(hargaJual || 0);
+    this._assertIntegerAmount(price, 'Harga Jual');
+    const paid = salePaidAmount === null || salePaidAmount === undefined || salePaidAmount === '' ? price : Number(salePaidAmount);
+    this._assertIntegerAmount(paid, 'Nominal pembayaran', { allowZero: true });
+    if (paid > price) throw new Error('Nominal pembayaran tidak boleh melebihi Harga Jual');
+
+    const before = { ...row };
+    row.customerName = cleanCustomer;
+    row.customerPhone = String(customerPhone || '').trim();
+    row.customerAddress = String(customerAddress || '').trim();
+    row.tanggalJual = tanggalJual;
+    row.hargaJual = price;
+    row.salePaymentMethod = String(salePaymentMethod || '').trim();
+    row.saleAccountId = String(saleAccountId || '').trim();
+    row.saleNotes = String(saleNotes || '').trim();
+    row.salePaidAmount = paid;
+    row.salePayments =
+      paid > 0
+        ? [
+            {
+              id: generateId('rsp'),
+              date: tanggalJual,
+              amount: paid,
+              method: row.salePaymentMethod,
+              accountId: row.saleAccountId,
+              notes: row.saleNotes || 'Pembayaran awal',
+            },
+          ]
+        : [];
+    if (noResi !== undefined) row.noResi = String(noResi || '').trim();
+    row.sold = true;
+    row.readinessStatus = 'SOLD';
+    row.statusLanding = 'SOLD';
+    row.updatedAt = new Date().toISOString();
+
+    this._logAudit('SELL_RESELLER_UNIT', 'reseller', id, before, row);
+    this._notify();
+    return row;
+  }
+
+  addResellerSalePayment(id, { paymentDate = todayWIB(), amount, method = '', accountId = '', notes = '' }) {
+    this._assertPermission('manageSales', 'Anda tidak memiliki izin mencatat pembayaran penjualan Reseller');
+    const row = this.state.resellerOrders.find((r) => r.id === id);
+    if (!row || !row.sold) throw new Error('Transaksi penjualan reseller tidak ditemukan');
+    this._assertDate(paymentDate, 'Tanggal pembayaran');
+    const amt = Number(amount || 0);
+    this._assertIntegerAmount(amt, 'Nominal pembayaran');
+    const remaining = Math.max(0, (row.hargaJual || 0) - (row.salePaidAmount || 0));
+    if (remaining <= 0) throw new Error('Penjualan ini sudah lunas');
+    if (amt > remaining) {
+      throw new Error(`Nominal pembayaran melebihi sisa piutang (Sisa: Rp${remaining.toLocaleString('id-ID')})`);
+    }
+    if (!Array.isArray(row.salePayments)) row.salePayments = [];
+    row.salePayments.push({
+      id: generateId('rsp'),
+      date: paymentDate,
+      amount: amt,
+      method: String(method || row.salePaymentMethod || '').trim(),
+      accountId: String(accountId || row.saleAccountId || '').trim(),
+      notes: String(notes || '').trim(),
+    });
+    row.salePaidAmount = (row.salePaidAmount || 0) + amt;
+    row.updatedAt = new Date().toISOString();
+    this._logAudit('ADD_RESELLER_SALE_PAYMENT', 'reseller', id, null, { paymentDate, amount: amt });
+    this._notify();
+    return row;
+  }
+
+  cancelResellerSale(id) {
+    this._assertPermission('manageSales', 'Anda tidak memiliki izin membatalkan penjualan Reseller');
+    const row = this.state.resellerOrders.find((r) => r.id === id);
+    if (!row) throw new Error('Data reseller tidak ditemukan');
+    const before = { ...row };
+    row.sold = false;
+    row.readinessStatus = row.arrivedAtStore ? 'AVAILABLE' : 'OTW';
+    row.statusLanding = row.readinessStatus;
+    row.tanggalJual = '';
+    row.hargaJual = 0;
+    row.salePaidAmount = 0;
+    row.salePayments = [];
+    row.customerName = '';
+    row.customerPhone = '';
+    row.customerAddress = '';
+    row.salePaymentMethod = '';
+    row.saleNotes = '';
+    row.updatedAt = new Date().toISOString();
+    this._logAudit('CANCEL_RESELLER_SALE', 'reseller', id, before, row);
+    this._notify();
+    return row;
   }
 
   updateResellerOrder(id, patch) {
@@ -4394,14 +5179,41 @@ export class IStockEngine {
     if (!row) throw new Error('Data reseller tidak ditemukan');
     const before = { ...row };
 
+    const nextSold = patch.sold !== undefined ? Boolean(patch.sold) : Boolean(row.sold);
+    const nextArrived = nextSold
+      ? true
+      : patch.arrivedAtStore !== undefined
+        ? Boolean(patch.arrivedAtStore)
+        : Boolean(row.arrivedAtStore);
+
+    if (!nextArrived) {
+      const tryingSetImei =
+        (patch.imei1 !== undefined && String(patch.imei1 || '').trim() !== '') ||
+        (patch.imei2 !== undefined && String(patch.imei2 || '').trim() !== '');
+      if (tryingSetImei) {
+        throw new Error('Ceklis barang Sampai Toko terlebih dahulu sebelum mengisi IMEI 1 / IMEI 2');
+      }
+      if (patch.isBc === true) {
+        throw new Error('Ceklis barang Sampai Toko terlebih dahulu sebelum mengatur status BC');
+      }
+    }
+
     const textFields = [
-      'entryMode', 'tanggalKirim', 'tanggalJual', 'namaSeller', 'customerName', 'customerPhone',
-      'tipeHp', 'kapasitas', 'warna', 'imei1', 'imei2', 'tanggalLanding',
-      'statusLanding', 'pj', 'namaTipper', 'noResi', 'resiLalamove', 'keterangan',
+      'entryMode', 'tanggalKirim', 'tanggalSampai', 'tanggalJual', 'namaSeller', 'customerName',
+      'customerPhone', 'customerAddress', 'tipeHp', 'kapasitas', 'warna', 'imei1', 'imei2',
+      'tanggalLanding', 'statusLanding', 'pj', 'namaTipper', 'noResi', 'resiLalamove',
+      'salePaymentMethod', 'saleNotes', 'keterangan',
     ];
     for (const f of textFields) {
       if (patch[f] !== undefined) row[f] = String(patch[f] ?? '').trim();
     }
+    if (patch.arrivedAtStore !== undefined || nextSold) {
+      row.arrivedAtStore = nextArrived;
+    }
+    if (patch.isBc !== undefined) row.isBc = nextArrived ? Boolean(patch.isBc) : false;
+    if (patch.isSupplierDebt !== undefined) row.isSupplierDebt = Boolean(patch.isSupplierDebt);
+    if (patch.isPjDebt !== undefined) row.isPjDebt = Boolean(patch.isPjDebt);
+
     if (row.pj && !this.state.resellerPjs.includes(row.pj)) {
       this.state.resellerPjs.push(row.pj);
     }
@@ -4421,26 +5233,69 @@ export class IStockEngine {
       this._assertIntegerAmount(v, 'Pajak', { allowZero: true });
       row.pajak = v;
     }
-    if (patch.fee !== undefined) {
-      const v = Number(patch.fee || 0);
-      this._assertIntegerAmount(v, 'Fee', { allowZero: true });
+    if (patch.biayaPengiriman !== undefined || patch.fee !== undefined) {
+      const v = Number(patch.biayaPengiriman ?? patch.fee ?? 0);
+      this._assertIntegerAmount(v, 'Biaya Pengiriman', { allowZero: true });
+      row.biayaPengiriman = v;
       row.fee = v;
+    }
+    if (patch.biayaPengirimanTotal !== undefined) {
+      const v = Number(patch.biayaPengirimanTotal || 0);
+      this._assertIntegerAmount(v, 'Total Biaya Pengiriman', { allowZero: true });
+      row.biayaPengirimanTotal = v;
     }
     if (patch.hargaJual !== undefined) {
       const v = Number(patch.hargaJual || 0);
       this._assertIntegerAmount(v, 'Harga Jual', { allowZero: true });
       row.hargaJual = v;
     }
-    if (patch.sold !== undefined) {
-      row.sold = Boolean(patch.sold);
-      if (row.sold) {
+    if (patch.salePaidAmount !== undefined) {
+      const v = Number(patch.salePaidAmount || 0);
+      this._assertIntegerAmount(v, 'Nominal Pembayaran', { allowZero: true });
+      if (row.hargaJual > 0 && v > row.hargaJual) {
+        throw new Error('Nominal pembayaran tidak boleh melebihi Harga Jual');
+      }
+      row.salePaidAmount = v;
+    }
+
+    row.isSupplierDebt = Boolean(String(row.namaSeller || '').trim() && (row.hargaBeli || 0) > 0);
+    row.isPjDebt = Boolean(String(row.pj || '').trim() && (row.pajak || 0) > 0);
+
+    if (!row.arrivedAtStore) {
+      row.imei1 = '';
+      row.imei2 = '';
+      row.isBc = false;
+      row.tanggalSampai = '';
+      row.tanggalLanding = '';
+      row.readinessStatus = 'OTW';
+      row.statusLanding = 'OTW';
+      row.entryMode = 'PO';
+    } else {
+      if (!row.tanggalSampai) row.tanggalSampai = row.tanggalLanding || todayWIB();
+      row.tanggalLanding = row.tanggalSampai;
+      row.entryMode = 'LANDING';
+      if (nextSold) {
+        row.sold = true;
+        row.readinessStatus = 'SOLD';
         row.statusLanding = 'SOLD';
         if (!row.tanggalJual) row.tanggalJual = row.tanggalKirim || todayWIB();
-      } else if (row.statusLanding === 'SOLD') {
-        row.statusLanding = row.tanggalLanding ? 'LANDING' : 'BELUM_LANDING';
+        if (patch.sold === true && patch.salePaidAmount === undefined && row.salePaidAmount === 0 && row.hargaJual > 0) {
+          row.salePaidAmount = row.hargaJual;
+        }
+      } else {
+        row.sold = false;
+        if (patch.readinessStatus && RESELLER_ARRIVED_UNSOLD_STATUSES.includes(patch.readinessStatus)) {
+          row.readinessStatus = patch.readinessStatus;
+        } else if (!RESELLER_ARRIVED_UNSOLD_STATUSES.includes(row.readinessStatus)) {
+          row.readinessStatus = 'AVAILABLE';
+        }
+        row.statusLanding = row.readinessStatus;
       }
     }
-    row.hargaTotal = row.hargaBeli + row.pajak + row.fee;
+
+    row.fee = row.biayaPengiriman;
+    row.hargaModal = row.hargaBeli + row.pajak + row.biayaPengiriman;
+    row.hargaTotal = row.hargaModal;
     row.updatedAt = new Date().toISOString();
 
     this._logAudit('UPDATE', 'reseller', id, before, row);
@@ -4454,6 +5309,1555 @@ export class IStockEngine {
     if (idx < 0) throw new Error('Data reseller tidak ditemukan');
     const [removed] = this.state.resellerOrders.splice(idx, 1);
     this._logAudit('DELETE', 'reseller', id, removed, null);
+    this._notify();
+    return true;
+  }
+
+  // Reseller Accumulated Debt (Utang Supplier dari Harga Take, Utang PJ dari Pajak) & Debt Payments
+  getResellerDebtSummary(asOfDate = null) {
+    const orders = (this.state.resellerOrders || []).filter((r) => {
+      if (!asOfDate) return true;
+      const d = r.tanggalKirim || (r.createdAt || '').slice(0, 10) || '1970-01-01';
+      return d <= asOfDate;
+    });
+    const payments = (this.state.resellerDebtPayments || []).filter(
+      (p) => !asOfDate || !p.paymentDate || p.paymentDate <= asOfDate
+    );
+
+    const buildPartyList = (partyType) => {
+      const map = new Map();
+      const getOrCreate = (rawName) => {
+        const displayName = String(rawName || '').trim() || (partyType === 'SUPPLIER' ? 'Supplier Tanpa Nama' : 'PJ Tanpa Nama');
+        const key = displayName.toLowerCase();
+        if (!map.has(key)) {
+          map.set(key, {
+            partyType,
+            partyName: displayName,
+            unitCount: 0,
+            totalUtang: 0,
+            totalDibayar: 0,
+            sisaUtang: 0,
+            progressPct: 0,
+            status: 'LUNAS',
+            units: [],
+            payments: [],
+          });
+        }
+        return map.get(key);
+      };
+
+      for (const r of orders) {
+        const supName = String(r.namaSeller || '').trim();
+        const pjName = String(r.pj || '').trim();
+        if (partyType === 'SUPPLIER' && supName && (r.hargaBeli || 0) > 0) {
+          const item = getOrCreate(supName);
+          item.unitCount += 1;
+          item.totalUtang += r.hargaBeli || 0;
+          item.units.push(r);
+        } else if (partyType === 'PJ' && pjName && (r.pajak || 0) > 0) {
+          const item = getOrCreate(pjName);
+          item.unitCount += 1;
+          item.totalUtang += r.pajak || 0;
+          item.units.push(r);
+        }
+      }
+
+      for (const p of payments) {
+        if (p.partyType !== partyType) continue;
+        const item = getOrCreate(p.partyName);
+        item.totalDibayar += p.amount || 0;
+        item.payments.push(p);
+      }
+
+      return [...map.values()]
+        .map((item) => {
+          item.sisaUtang = Math.max(0, item.totalUtang - item.totalDibayar);
+          item.progressPct =
+            item.totalUtang > 0 ? Math.min(100, Math.round((item.totalDibayar / item.totalUtang) * 100)) : 100;
+          item.status =
+            item.sisaUtang === 0 && item.totalUtang > 0
+              ? 'LUNAS'
+              : item.totalDibayar > 0
+                ? 'SEBAGIAN'
+                : item.totalUtang > 0
+                  ? 'BELUM_BAYAR'
+                  : 'LUNAS';
+          return item;
+        })
+        .sort((a, b) => b.sisaUtang - a.sisaUtang || b.totalUtang - a.totalUtang || a.partyName.localeCompare(b.partyName));
+    };
+
+    const suppliers = buildPartyList('SUPPLIER');
+    const pjs = buildPartyList('PJ');
+
+    const totalUtangSupplier = suppliers.reduce((s, x) => s + x.totalUtang, 0);
+    const totalBayarSupplier = suppliers.reduce((s, x) => s + x.totalDibayar, 0);
+    const sisaUtangSupplier = suppliers.reduce((s, x) => s + x.sisaUtang, 0);
+
+    const totalUtangPj = pjs.reduce((s, x) => s + x.totalUtang, 0);
+    const totalBayarPj = pjs.reduce((s, x) => s + x.totalDibayar, 0);
+    const sisaUtangPj = pjs.reduce((s, x) => s + x.sisaUtang, 0);
+
+    const unpaidPartyCount =
+      suppliers.filter((x) => x.sisaUtang > 0).length + pjs.filter((x) => x.sisaUtang > 0).length;
+
+    return {
+      suppliers,
+      pjs,
+      payments: [...payments].sort((a, b) => `${b.paymentDate}_${b.createdAt || ''}`.localeCompare(`${a.paymentDate}_${a.createdAt || ''}`)),
+      totals: {
+        totalUtangSupplier,
+        totalBayarSupplier,
+        sisaUtangSupplier,
+        totalUtangPj,
+        totalBayarPj,
+        sisaUtangPj,
+        totalUtangAll: totalUtangSupplier + totalUtangPj,
+        totalBayarAll: totalBayarSupplier + totalBayarPj,
+        sisaUtangAll: sisaUtangSupplier + sisaUtangPj,
+        unpaidPartyCount,
+      },
+    };
+  }
+
+  recordResellerDebtPayment({
+    partyType,
+    partyName,
+    paymentDate = todayWIB(),
+    amount,
+    paymentMethod = '',
+    accountId = '',
+    notes = '',
+  }) {
+    this._assertPermission('manageSales', 'Anda tidak memiliki izin mencatat pembayaran utang Reseller');
+    if (partyType !== 'SUPPLIER' && partyType !== 'PJ') {
+      throw new Error('Jenis pihak utang harus SUPPLIER atau PJ');
+    }
+    const cleanName = String(partyName || '').trim();
+    if (!cleanName) throw new Error('Nama PJ / Supplier wajib diisi');
+    this._assertDate(paymentDate, 'Tanggal pembayaran');
+    const amt = Number(amount || 0);
+    this._assertIntegerAmount(amt, 'Nominal pembayaran utang');
+
+    const summary = this.getResellerDebtSummary();
+    const list = partyType === 'SUPPLIER' ? summary.suppliers : summary.pjs;
+    const target = list.find((x) => x.partyName.toLowerCase() === cleanName.toLowerCase());
+    if (!target || target.sisaUtang <= 0) {
+      throw new Error(`Tidak ada sisa utang aktif untuk ${partyType === 'SUPPLIER' ? 'Supplier' : 'PJ'} "${cleanName}"`);
+    }
+    if (amt > target.sisaUtang) {
+      throw new Error(
+        `Nominal bayar melebihi sisa utang ${cleanName} (Sisa: Rp${target.sisaUtang.toLocaleString('id-ID')})`
+      );
+    }
+
+    const payment = {
+      id: generateId('rdp'),
+      partyType,
+      partyName: target.partyName,
+      paymentDate,
+      amount: amt,
+      paymentMethod: String(paymentMethod || '').trim(),
+      accountId: String(accountId || '').trim(),
+      notes: String(notes || '').trim(),
+      createdBy: this.getCurrentUser()?.id || null,
+      createdAt: new Date().toISOString(),
+    };
+    this.state.resellerDebtPayments.push(payment);
+    this._logAudit('PAY_RESELLER_DEBT', 'resellerDebtPayments', payment.id, null, payment);
+    this._notify();
+    return payment;
+  }
+
+  updateResellerDebtPayment(id, patch) {
+    this._assertPermission('manageSales', 'Anda tidak memiliki izin mengubah pembayaran utang Reseller');
+    const payment = (this.state.resellerDebtPayments || []).find((p) => p.id === id);
+    if (!payment) throw new Error('Data pembayaran utang tidak ditemukan');
+    const before = { ...payment };
+
+    const nextDate = patch.paymentDate !== undefined ? String(patch.paymentDate).trim() : payment.paymentDate;
+    this._assertDate(nextDate, 'Tanggal pembayaran');
+    const nextAmount = patch.amount !== undefined ? Number(patch.amount) : payment.amount;
+    this._assertIntegerAmount(nextAmount, 'Nominal pembayaran utang');
+
+    // Check remaining debt excluding current payment amount
+    const summary = this.getResellerDebtSummary();
+    const list = payment.partyType === 'SUPPLIER' ? summary.suppliers : summary.pjs;
+    const target = list.find((x) => x.partyName.toLowerCase() === payment.partyName.toLowerCase());
+    const maxAllowed = (target?.sisaUtang || 0) + payment.amount;
+    if (nextAmount > maxAllowed) {
+      throw new Error(`Nominal melebihi batas sisa utang (Maksimal: Rp${maxAllowed.toLocaleString('id-ID')})`);
+    }
+
+    payment.paymentDate = nextDate;
+    payment.amount = nextAmount;
+    if (patch.paymentMethod !== undefined) payment.paymentMethod = String(patch.paymentMethod || '').trim();
+    if (patch.accountId !== undefined) payment.accountId = String(patch.accountId || '').trim();
+    if (patch.notes !== undefined) payment.notes = String(patch.notes || '').trim();
+    payment.updatedAt = new Date().toISOString();
+
+    this._logAudit('UPDATE_RESELLER_DEBT_PAYMENT', 'resellerDebtPayments', id, before, payment);
+    this._notify();
+    return payment;
+  }
+
+  deleteResellerDebtPayment(id) {
+    this._assertPermission('manageSales', 'Anda tidak memiliki izin menghapus pembayaran utang Reseller');
+    const idx = (this.state.resellerDebtPayments || []).findIndex((p) => p.id === id);
+    if (idx < 0) throw new Error('Data pembayaran utang tidak ditemukan');
+    const [removed] = this.state.resellerDebtPayments.splice(idx, 1);
+    this._logAudit('DELETE_RESELLER_DEBT_PAYMENT', 'resellerDebtPayments', id, removed, null);
+    this._notify();
+    return true;
+  }
+
+  // Reseller Shipping Fee Payments (Bayar Ongkir per No. Resi dari Kas & Rekening Reseller)
+  getResellerShippingSummary() {
+    const orders = this.state.resellerOrders || [];
+    const payments = this.state.resellerShippingPayments || [];
+    const map = new Map();
+
+    const getOrCreate = (rawResi) => {
+      const display = String(rawResi || '').trim() || '-';
+      const key = display.toLowerCase();
+      if (!map.has(key)) {
+        map.set(key, {
+          noResi: display,
+          tanggalKirim: '',
+          namaTipper: '',
+          unitCount: 0,
+          totalOngkir: 0,
+          totalDibayar: 0,
+          sisaBelumBayar: 0,
+          progressPct: 0,
+          status: 'LUNAS',
+          units: [],
+          payments: [],
+        });
+      }
+      return map.get(key);
+    };
+
+    for (const r of orders) {
+      const ship = Number(r.biayaPengiriman ?? r.fee ?? 0);
+      const resiKey = String(r.noResi || r.batchCode || '').trim();
+      if (!resiKey) continue;
+      const item = getOrCreate(resiKey);
+      item.unitCount += 1;
+      item.totalOngkir += ship;
+      if (r.tanggalKirim && (!item.tanggalKirim || r.tanggalKirim > item.tanggalKirim)) item.tanggalKirim = r.tanggalKirim;
+      if (!item.namaTipper && r.namaTipper) item.namaTipper = r.namaTipper;
+      item.units.push(r);
+    }
+
+    for (const p of payments) {
+      const resiKey = String(p.noResi || '').trim();
+      if (!resiKey) continue;
+      const item = getOrCreate(resiKey);
+      item.totalDibayar += Number(p.amount || 0);
+      item.payments.push(p);
+    }
+
+    const resiList = [...map.values()]
+      .filter((x) => x.totalOngkir > 0 || x.totalDibayar > 0)
+      .map((item) => {
+        item.sisaBelumBayar = Math.max(0, item.totalOngkir - item.totalDibayar);
+        item.progressPct =
+          item.totalOngkir > 0 ? Math.min(100, Math.round((item.totalDibayar / item.totalOngkir) * 100)) : 100;
+        item.status =
+          item.sisaBelumBayar === 0 && item.totalOngkir > 0
+            ? 'LUNAS'
+            : item.totalDibayar > 0
+              ? 'SEBAGIAN'
+              : item.totalOngkir > 0
+                ? 'BELUM_BAYAR'
+                : 'LUNAS';
+        return item;
+      })
+      .sort((a, b) => (b.sisaBelumBayar > 0 ? 1 : 0) - (a.sisaBelumBayar > 0 ? 1 : 0) || (b.tanggalKirim || '').localeCompare(a.tanggalKirim || ''));
+
+    const totalOngkirAll = resiList.reduce((s, x) => s + x.totalOngkir, 0);
+    const totalDibayarAll = resiList.reduce((s, x) => s + x.totalDibayar, 0);
+    const sisaBelumBayarAll = resiList.reduce((s, x) => s + x.sisaBelumBayar, 0);
+    const unpaidResiCount = resiList.filter((x) => x.sisaBelumBayar > 0).length;
+
+    return {
+      resiList,
+      payments: [...payments].sort((a, b) => `${b.paymentDate || ''}_${b.createdAt || ''}`.localeCompare(`${a.paymentDate || ''}_${a.createdAt || ''}`)),
+      totals: { totalOngkirAll, totalDibayarAll, sisaBelumBayarAll, unpaidResiCount },
+    };
+  }
+
+  recordResellerShippingPayment({
+    noResi,
+    paymentDate = todayWIB(),
+    amount,
+    accountId = '',
+    paymentMethod = '',
+    notes = '',
+  }) {
+    this._assertPermission('manageSales', 'Anda tidak memiliki izin mencatat pembayaran ongkir Reseller');
+    const cleanResi = String(noResi || '').trim();
+    if (!cleanResi) throw new Error('No. Resi wajib diisi');
+    this._assertDate(paymentDate, 'Tanggal bayar ongkir');
+    const amt = Number(amount || 0);
+    this._assertIntegerAmount(amt, 'Nominal bayar ongkir');
+
+    const summary = this.getResellerShippingSummary();
+    const target = summary.resiList.find((x) => x.noResi.toLowerCase() === cleanResi.toLowerCase());
+    if (!target || target.sisaBelumBayar <= 0) {
+      throw new Error(`Tidak ada sisa ongkir belum dibayar untuk No. Resi "${cleanResi}"`);
+    }
+    if (amt > target.sisaBelumBayar) {
+      throw new Error(`Nominal bayar melebihi sisa ongkir Resi ${target.noResi} (Sisa: Rp${target.sisaBelumBayar.toLocaleString('id-ID')})`);
+    }
+
+    const cleanAccId = String(accountId || '').trim();
+    if (cleanAccId) {
+      const acc = (this.state.resellerAccounts || []).find((a) => a.id === cleanAccId && a.isActive);
+      if (!acc) throw new Error('Rekening Reseller tidak valid');
+      const bal = this.getResellerAccountBalance(acc.id);
+      if (!this.state.business.allowNegativeCash && bal < amt) {
+        throw new Error(`Saldo ${acc.name} tidak mencukupi (Saldo: Rp${bal.toLocaleString('id-ID')})`);
+      }
+    }
+
+    if (!Array.isArray(this.state.resellerShippingPayments)) this.state.resellerShippingPayments = [];
+    const payment = {
+      id: generateId('rshp'),
+      noResi: target.noResi,
+      paymentDate,
+      amount: amt,
+      accountId: cleanAccId,
+      paymentMethod: String(paymentMethod || '').trim(),
+      notes: String(notes || '').trim(),
+      createdBy: this.getCurrentUser()?.id || null,
+      createdAt: new Date().toISOString(),
+    };
+    this.state.resellerShippingPayments.push(payment);
+    this._logAudit('PAY_RESELLER_SHIPPING', 'resellerShippingPayments', payment.id, null, payment);
+    this._notify();
+    return payment;
+  }
+
+  updateResellerShippingPayment(id, patch) {
+    this._assertPermission('manageSales', 'Anda tidak memiliki izin mengubah pembayaran ongkir Reseller');
+    const payment = (this.state.resellerShippingPayments || []).find((p) => p.id === id);
+    if (!payment) throw new Error('Data pembayaran ongkir tidak ditemukan');
+    const before = { ...payment };
+
+    const nextDate = patch.paymentDate !== undefined ? String(patch.paymentDate).trim() : payment.paymentDate;
+    this._assertDate(nextDate, 'Tanggal bayar ongkir');
+    const nextAmt = patch.amount !== undefined ? Number(patch.amount) : payment.amount;
+    this._assertIntegerAmount(nextAmt, 'Nominal bayar ongkir');
+
+    const summary = this.getResellerShippingSummary();
+    const target = summary.resiList.find((x) => x.noResi.toLowerCase() === payment.noResi.toLowerCase());
+    const maxAllowed = (target?.sisaBelumBayar || 0) + payment.amount;
+    if (nextAmt > maxAllowed) {
+      throw new Error(`Nominal melebihi batas sisa ongkir (Maksimal: Rp${maxAllowed.toLocaleString('id-ID')})`);
+    }
+
+    const nextAccId = patch.accountId !== undefined ? String(patch.accountId || '').trim() : payment.accountId || '';
+    if (nextAccId) {
+      const acc = (this.state.resellerAccounts || []).find((a) => a.id === nextAccId && a.isActive);
+      if (!acc) throw new Error('Rekening Reseller tidak valid');
+      const currentBal = this.getResellerAccountBalance(acc.id);
+      const effectiveBal = currentBal + (payment.accountId === nextAccId ? payment.amount : 0);
+      if (!this.state.business.allowNegativeCash && effectiveBal < nextAmt) {
+        throw new Error(`Saldo ${acc.name} tidak mencukupi (Saldo tersedia: Rp${effectiveBal.toLocaleString('id-ID')})`);
+      }
+    }
+
+    payment.paymentDate = nextDate;
+    payment.amount = nextAmt;
+    payment.accountId = nextAccId;
+    if (patch.paymentMethod !== undefined) payment.paymentMethod = String(patch.paymentMethod || '').trim();
+    if (patch.notes !== undefined) payment.notes = String(patch.notes || '').trim();
+    payment.updatedAt = new Date().toISOString();
+
+    this._logAudit('UPDATE_RESELLER_SHIPPING_PAYMENT', 'resellerShippingPayments', id, before, payment);
+    this._notify();
+    return payment;
+  }
+
+  deleteResellerShippingPayment(id) {
+    this._assertPermission('manageSales', 'Anda tidak memiliki izin menghapus pembayaran ongkir Reseller');
+    const idx = (this.state.resellerShippingPayments || []).findIndex((p) => p.id === id);
+    if (idx < 0) throw new Error('Data pembayaran ongkir tidak ditemukan');
+    const [removed] = this.state.resellerShippingPayments.splice(idx, 1);
+    this._logAudit('DELETE_RESELLER_SHIPPING_PAYMENT', 'resellerShippingPayments', id, removed, null);
+    this._notify();
+    return true;
+  }
+
+  // Reseller Profit Withdrawals (Tarik Keuntungan Bersih Reseller)
+  recordResellerWithdrawal({ withdrawalDate = todayWIB(), amount, paymentMethod = '', accountId = '', notes = '' }) {
+    this._assertPermission('manageSales', 'Anda tidak memiliki izin mencatat penarikan keuntungan Reseller');
+    this._assertDate(withdrawalDate, 'Tanggal penarikan');
+    const amt = Number(amount || 0);
+    this._assertIntegerAmount(amt, 'Nominal penarikan keuntungan');
+    if (!Array.isArray(this.state.resellerWithdrawals)) this.state.resellerWithdrawals = [];
+    const tx = {
+      id: generateId('rwd'),
+      withdrawalDate,
+      amount: amt,
+      paymentMethod: String(paymentMethod || '').trim(),
+      accountId: String(accountId || '').trim(),
+      notes: String(notes || '').trim(),
+      createdBy: this.getCurrentUser()?.id || null,
+      createdAt: new Date().toISOString(),
+    };
+    this.state.resellerWithdrawals.push(tx);
+    this._logAudit('RECORD_RESELLER_WITHDRAWAL', 'resellerWithdrawals', tx.id, null, tx);
+    this._notify();
+    return tx;
+  }
+
+  updateResellerWithdrawal(id, patch) {
+    this._assertPermission('manageSales', 'Anda tidak memiliki izin mengubah penarikan keuntungan Reseller');
+    const tx = (this.state.resellerWithdrawals || []).find((w) => w.id === id);
+    if (!tx) throw new Error('Data penarikan keuntungan tidak ditemukan');
+    const before = { ...tx };
+    const nextDate = patch.withdrawalDate !== undefined ? String(patch.withdrawalDate).trim() : tx.withdrawalDate;
+    this._assertDate(nextDate, 'Tanggal penarikan');
+    const nextAmt = patch.amount !== undefined ? Number(patch.amount) : tx.amount;
+    this._assertIntegerAmount(nextAmt, 'Nominal penarikan keuntungan');
+    tx.withdrawalDate = nextDate;
+    tx.amount = nextAmt;
+    if (patch.paymentMethod !== undefined) tx.paymentMethod = String(patch.paymentMethod || '').trim();
+    if (patch.accountId !== undefined) tx.accountId = String(patch.accountId || '').trim();
+    if (patch.notes !== undefined) tx.notes = String(patch.notes || '').trim();
+    tx.updatedAt = new Date().toISOString();
+    this._logAudit('UPDATE_RESELLER_WITHDRAWAL', 'resellerWithdrawals', id, before, tx);
+    this._notify();
+    return tx;
+  }
+
+  deleteResellerWithdrawal(id) {
+    this._assertPermission('manageSales', 'Anda tidak memiliki izin menghapus penarikan keuntungan Reseller');
+    const idx = (this.state.resellerWithdrawals || []).findIndex((w) => w.id === id);
+    if (idx < 0) throw new Error('Data penarikan keuntungan tidak ditemukan');
+    const [removed] = this.state.resellerWithdrawals.splice(idx, 1);
+    this._logAudit('DELETE_RESELLER_WITHDRAWAL', 'resellerWithdrawals', id, removed, null);
+    this._notify();
+    return true;
+  }
+
+  // Reseller Operational Expenses (List Pengeluaran Toko / Reseller -> mengurangi Laba Rugi & Neraca Reseller)
+  recordResellerExpense({
+    expenseDate = todayWIB(),
+    category = 'Operasional Toko',
+    amount,
+    paymentMethod = '',
+    accountId = '',
+    notes = '',
+  }) {
+    this._assertPermission('manageSales', 'Anda tidak memiliki izin mencatat pengeluaran Reseller');
+    this._assertDate(expenseDate, 'Tanggal pengeluaran');
+    const amt = Number(amount || 0);
+    this._assertIntegerAmount(amt, 'Nominal pengeluaran');
+    const cleanCat = String(category || 'Operasional Toko').trim() || 'Operasional Toko';
+    if (!Array.isArray(this.state.resellerExpenses)) this.state.resellerExpenses = [];
+    const user = this.getCurrentUser();
+    const exp = {
+      id: generateId('rex'),
+      expenseDate,
+      category: cleanCat,
+      amount: amt,
+      paymentMethod: String(paymentMethod || '').trim(),
+      accountId: String(accountId || '').trim(),
+      notes: String(notes || '').trim(),
+      createdBy: user?.id || null,
+      createdByName: user?.displayName || 'System',
+      createdAt: new Date().toISOString(),
+    };
+    this.state.resellerExpenses.push(exp);
+    this._logAudit('RECORD_RESELLER_EXPENSE', 'resellerExpenses', exp.id, null, exp);
+    this._notify();
+    return exp;
+  }
+
+  updateResellerExpense(id, patch) {
+    this._assertPermission('manageSales', 'Anda tidak memiliki izin mengubah pengeluaran Reseller');
+    const exp = (this.state.resellerExpenses || []).find((e) => e.id === id);
+    if (!exp) throw new Error('Data pengeluaran reseller tidak ditemukan');
+    const before = { ...exp };
+    const nextDate = patch.expenseDate !== undefined ? String(patch.expenseDate).trim() : exp.expenseDate;
+    this._assertDate(nextDate, 'Tanggal pengeluaran');
+    const nextAmt = patch.amount !== undefined ? Number(patch.amount) : exp.amount;
+    this._assertIntegerAmount(nextAmt, 'Nominal pengeluaran');
+    exp.expenseDate = nextDate;
+    exp.amount = nextAmt;
+    if (patch.category !== undefined) {
+      exp.category = String(patch.category || 'Operasional Toko').trim() || 'Operasional Toko';
+    }
+    if (patch.paymentMethod !== undefined) exp.paymentMethod = String(patch.paymentMethod || '').trim();
+    if (patch.accountId !== undefined) exp.accountId = String(patch.accountId || '').trim();
+    if (patch.notes !== undefined) exp.notes = String(patch.notes || '').trim();
+    exp.updatedAt = new Date().toISOString();
+    this._logAudit('UPDATE_RESELLER_EXPENSE', 'resellerExpenses', id, before, exp);
+    this._notify();
+    return exp;
+  }
+
+  deleteResellerExpense(id) {
+    this._assertPermission('manageSales', 'Anda tidak memiliki izin menghapus pengeluaran Reseller');
+    const idx = (this.state.resellerExpenses || []).findIndex((e) => e.id === id);
+    if (idx < 0) throw new Error('Data pengeluaran reseller tidak ditemukan');
+    const [removed] = this.state.resellerExpenses.splice(idx, 1);
+    this._logAudit('DELETE_RESELLER_EXPENSE', 'resellerExpenses', id, removed, null);
+    this._notify();
+    return true;
+  }
+
+  // Reseller Stock Opname (SO) - Physical Audit for Arrived Unsold Reseller Units
+  createResellerStockOpname({ noResi = '', opnameDate = todayWIB(), auditorName = '', notes = '' } = {}) {
+    if (!this.hasPermission('manageSales') && !this.hasPermission('performOpname') && !this.hasPermission('manageInventory')) {
+      throw new Error('Anda tidak memiliki izin membuat Stock Opname Reseller');
+    }
+    this._assertDate(opnameDate, 'Tanggal Stock Opname');
+    if (!Array.isArray(this.state.resellerStockOpnames)) this.state.resellerStockOpnames = [];
+
+    const cleanResi = String(noResi || '').trim();
+    const resiLower = cleanResi.toLowerCase();
+    const user = this.getCurrentUser();
+
+    const units = (this.state.resellerOrders || []).filter((r) => {
+      if (r.sold || !r.arrivedAtStore) return false;
+      if (resiLower) {
+        const key = String(r.noResi || r.batchCode || '').trim().toLowerCase();
+        if (key !== resiLower) return false;
+      }
+      return true;
+    });
+
+    this.state.sequences.resellerStockOpname = (this.state.sequences.resellerStockOpname || 0) + 1;
+    const seqStr = String(this.state.sequences.resellerStockOpname).padStart(4, '0');
+    const soNumber = `SOR-${opnameDate.replace(/-/g, '')}-${seqStr}`;
+
+    const opname = {
+      id: generateId('rso'),
+      soNumber,
+      noResi: cleanResi,
+      opnameDate,
+      auditorName: String(auditorName || user?.displayName || 'Petugas SO').trim(),
+      notes: String(notes || '').trim(),
+      status: 'DRAFT', // 'DRAFT' | 'COMPLETED'
+      items: units.map((r) => {
+        const st = RESELLER_ARRIVED_UNSOLD_STATUSES.includes(r.readinessStatus) ? r.readinessStatus : 'AVAILABLE';
+        return {
+          unitId: r.id,
+          orderCode: r.orderCode || '',
+          noResi: String(r.noResi || r.batchCode || '').trim(),
+          imei1: r.imei1 || '',
+          imei2: r.imei2 || '',
+          isBc: Boolean(r.isBc),
+          tipeHp: r.tipeHp || '',
+          kapasitas: r.kapasitas || '',
+          warna: r.warna || '',
+          namaSeller: r.namaSeller || '',
+          pj: r.pj || '',
+          hargaModal: Number(r.hargaModal ?? r.hargaTotal ?? 0),
+          systemStatus: st,
+          physicalStatus: st,
+          checkStatus: 'UNCHECKED', // 'UNCHECKED' | 'FOUND' | 'MISSING'
+          notes: '',
+          checkedAt: null,
+        };
+      }),
+      extraItems: [],
+      createdBy: user?.id || null,
+      createdAt: new Date().toISOString(),
+      completedAt: null,
+    };
+
+    this.state.resellerStockOpnames.unshift(opname);
+    this._logAudit('CREATE_RESELLER_SO', 'resellerStockOpnames', opname.id, null, {
+      soNumber,
+      noResi: cleanResi,
+      totalUnits: opname.items.length,
+    });
+    this._notify();
+    return opname;
+  }
+
+  checkResellerOpnameItem(opnameId, unitId, { checkStatus, physicalStatus, notes }) {
+    const opname = (this.state.resellerStockOpnames || []).find((o) => o.id === opnameId);
+    if (!opname) throw new Error('Sesi Stock Opname Reseller tidak ditemukan');
+    if (opname.status === 'COMPLETED') throw new Error('Stock Opname sudah selesai - buka kembali (Reopen) untuk mengedit');
+
+    const item = opname.items.find((i) => i.unitId === unitId);
+    if (!item) throw new Error('Unit tidak ditemukan dalam sesi SO ini');
+
+    if (checkStatus !== undefined && ['UNCHECKED', 'FOUND', 'MISSING'].includes(checkStatus)) {
+      item.checkStatus = checkStatus;
+      item.checkedAt = checkStatus === 'UNCHECKED' ? null : new Date().toISOString();
+    }
+    if (physicalStatus !== undefined && RESELLER_ARRIVED_UNSOLD_STATUSES.includes(physicalStatus)) {
+      item.physicalStatus = physicalStatus;
+    }
+    if (notes !== undefined) item.notes = String(notes || '').trim();
+
+    this._notify();
+    return item;
+  }
+
+  scanResellerOpnameImei(opnameId, imeiRaw) {
+    const opname = (this.state.resellerStockOpnames || []).find((o) => o.id === opnameId);
+    if (!opname) throw new Error('Sesi Stock Opname Reseller tidak ditemukan');
+    if (opname.status === 'COMPLETED') throw new Error('Stock Opname sudah selesai');
+
+    const code = String(imeiRaw || '').trim();
+    if (!code) throw new Error('Masukkan IMEI atau kode unit untuk dicek');
+    const codeLower = code.toLowerCase();
+
+    const matchesCode = (item) => {
+      const i1 = String(item.imei1 || '').trim().toLowerCase();
+      const i2 = String(item.imei2 || '').trim().toLowerCase();
+      const oc = String(item.orderCode || '').trim().toLowerCase();
+      if (i1 && (i1 === codeLower || (codeLower.length >= 4 && i1.endsWith(codeLower)))) return true;
+      if (i2 && (i2 === codeLower || (codeLower.length >= 4 && i2.endsWith(codeLower)))) return true;
+      if (oc && oc === codeLower) return true;
+      return false;
+    };
+
+    const matched =
+      opname.items.find((i) => matchesCode(i) && i.checkStatus !== 'FOUND') ||
+      opname.items.find((i) => matchesCode(i));
+
+    if (matched) {
+      const alreadyFound = matched.checkStatus === 'FOUND';
+      matched.checkStatus = 'FOUND';
+      matched.checkedAt = new Date().toISOString();
+      this._notify();
+      return { result: alreadyFound ? 'ALREADY_FOUND' : 'FOUND', item: matched };
+    }
+
+    // Check if IMEI exists elsewhere in Reseller orders
+    const globalOrder = (this.state.resellerOrders || []).find((r) => matchesCode(r));
+    let remark = 'IMEI tidak terdaftar di stok Reseller';
+    if (globalOrder) {
+      if (globalOrder.sold) {
+        remark = `Terdaftar sebagai TERJUAL (${globalOrder.tipeHp} ${globalOrder.kapasitas || ''} - ${globalOrder.customerName || '-'})`;
+      } else if (!globalOrder.arrivedAtStore) {
+        remark = `Masih berstatus OTW di Resi ${globalOrder.noResi || '-'} (${globalOrder.tipeHp} ${globalOrder.kapasitas || ''})`;
+      } else {
+        remark = `Terdaftar di No. Resi lain: ${globalOrder.noResi || '-'} (${globalOrder.tipeHp} ${globalOrder.kapasitas || ''})`;
+      }
+    }
+
+    const existingExtra = (opname.extraItems || []).find((e) => String(e.imei || '').toLowerCase() === codeLower);
+    if (!existingExtra) {
+      opname.extraItems.push({
+        id: generateId('rsox'),
+        imei: code,
+        remark,
+        foundAt: new Date().toISOString(),
+      });
+    }
+    this._notify();
+    return { result: 'EXTRA', remark };
+  }
+
+  removeResellerOpnameExtraItem(opnameId, extraId) {
+    const opname = (this.state.resellerStockOpnames || []).find((o) => o.id === opnameId);
+    if (!opname) throw new Error('Sesi Stock Opname Reseller tidak ditemukan');
+    opname.extraItems = (opname.extraItems || []).filter((e) => e.id !== extraId);
+    this._notify();
+  }
+
+  updateResellerStockOpname(opnameId, { opnameDate, auditorName, notes }) {
+    const opname = (this.state.resellerStockOpnames || []).find((o) => o.id === opnameId);
+    if (!opname) throw new Error('Sesi Stock Opname Reseller tidak ditemukan');
+    if (opnameDate !== undefined) {
+      this._assertDate(opnameDate, 'Tanggal SO');
+      opname.opnameDate = opnameDate;
+    }
+    if (auditorName !== undefined) opname.auditorName = String(auditorName || '').trim() || opname.auditorName;
+    if (notes !== undefined) opname.notes = String(notes || '').trim();
+    this._logAudit('UPDATE_RESELLER_SO', 'resellerStockOpnames', opname.id, null, { soNumber: opname.soNumber });
+    this._notify();
+    return opname;
+  }
+
+  finalizeResellerStockOpname(opnameId, { markUncheckedAsMissing = true, syncPhysicalStatus = true } = {}) {
+    const opname = (this.state.resellerStockOpnames || []).find((o) => o.id === opnameId);
+    if (!opname) throw new Error('Sesi Stock Opname Reseller tidak ditemukan');
+
+    for (const item of opname.items) {
+      if (markUncheckedAsMissing && item.checkStatus === 'UNCHECKED') {
+        item.checkStatus = 'MISSING';
+      }
+      if (syncPhysicalStatus && item.checkStatus === 'FOUND' && item.physicalStatus !== item.systemStatus) {
+        const order = (this.state.resellerOrders || []).find((r) => r.id === item.unitId);
+        if (order && !order.sold && order.arrivedAtStore && RESELLER_ARRIVED_UNSOLD_STATUSES.includes(item.physicalStatus)) {
+          order.readinessStatus = item.physicalStatus;
+          order.statusLanding = item.physicalStatus;
+          order.updatedAt = new Date().toISOString();
+        }
+      }
+    }
+
+    opname.status = 'COMPLETED';
+    opname.completedAt = new Date().toISOString();
+    this._logAudit('FINALIZE_RESELLER_SO', 'resellerStockOpnames', opname.id, null, {
+      soNumber: opname.soNumber,
+      found: opname.items.filter((i) => i.checkStatus === 'FOUND').length,
+      missing: opname.items.filter((i) => i.checkStatus === 'MISSING').length,
+      extra: (opname.extraItems || []).length,
+    });
+    this._notify();
+    return opname;
+  }
+
+  reopenResellerStockOpname(opnameId) {
+    const opname = (this.state.resellerStockOpnames || []).find((o) => o.id === opnameId);
+    if (!opname) throw new Error('Sesi Stock Opname Reseller tidak ditemukan');
+    opname.status = 'DRAFT';
+    opname.completedAt = null;
+    this._notify();
+    return opname;
+  }
+
+  deleteResellerStockOpname(opnameId) {
+    const opname = (this.state.resellerStockOpnames || []).find((o) => o.id === opnameId);
+    if (!opname) throw new Error('Sesi Stock Opname Reseller tidak ditemukan');
+    this.state.resellerStockOpnames = (this.state.resellerStockOpnames || []).filter((o) => o.id !== opnameId);
+    this._logAudit('DELETE_RESELLER_SO', 'resellerStockOpnames', opnameId, { soNumber: opname.soNumber }, null);
+    this._notify();
+  }
+
+  // Reseller Financial Reports: Laba Rugi (Profit & Loss) & Balanced Neraca (Balance Sheet)
+  getResellerProfitLoss({ startDate = '', endDate = '' } = {}) {
+    const soldRows = (this.state.resellerOrders || []).filter((r) => {
+      if (!r.sold) return false;
+      const d = r.tanggalJual || (r.updatedAt || '').slice(0, 10);
+      if (startDate && d && d < startDate) return false;
+      if (endDate && d && d > endDate) return false;
+      return true;
+    });
+
+    const expenseRows = (this.state.resellerExpenses || [])
+      .filter((e) => {
+        const d = e.expenseDate || (e.createdAt || '').slice(0, 10);
+        if (startDate && d && d < startDate) return false;
+        if (endDate && d && d > endDate) return false;
+        return true;
+      })
+      .sort((a, b) => `${b.expenseDate || ''}_${b.createdAt || ''}`.localeCompare(`${a.expenseDate || ''}_${a.createdAt || ''}`));
+
+    let omzet = 0;
+    let hppTake = 0;
+    let hppPajak = 0;
+    let hppOngkir = 0;
+    let hppTotal = 0;
+    let totalDibayarCustomer = 0;
+
+    const rows = soldRows.map((r) => {
+      const ship = Number(r.biayaPengiriman ?? r.fee ?? 0);
+      const modal = Number(r.hargaModal ?? r.hargaTotal ?? (r.hargaBeli || 0) + (r.pajak || 0) + ship);
+      const jual = Number(r.hargaJual || 0);
+      const profit = jual - modal;
+      omzet += jual;
+      hppTake += Number(r.hargaBeli || 0);
+      hppPajak += Number(r.pajak || 0);
+      hppOngkir += ship;
+      hppTotal += modal;
+      totalDibayarCustomer += Number(r.salePaidAmount || 0);
+      return { order: r, modal, shipping: ship, jual, profit };
+    });
+
+    const expenseByCategory = {};
+    let totalPengeluaran = 0;
+    for (const e of expenseRows) {
+      const amt = Number(e.amount || 0);
+      totalPengeluaran += amt;
+      const cat = String(e.category || 'Operasional Toko').trim() || 'Operasional Toko';
+      expenseByCategory[cat] = (expenseByCategory[cat] || 0) + amt;
+    }
+
+    const labaKotor = omzet - hppTotal;
+    const labaBersih = labaKotor - totalPengeluaran;
+    const avgProfitPerUnit = rows.length > 0 ? Math.round(labaKotor / rows.length) : 0;
+
+    return {
+      startDate,
+      endDate,
+      unitCount: rows.length,
+      omzet,
+      hppTake,
+      hppPajak,
+      hppOngkir,
+      hppTotal,
+      labaKotor,
+      totalPengeluaran,
+      expenseCount: expenseRows.length,
+      expenseByCategory,
+      expenseRows,
+      labaBersih,
+      totalDibayarCustomer,
+      avgProfitPerUnit,
+      rows: rows.sort((a, b) => `${b.order.tanggalJual || ''}`.localeCompare(`${a.order.tanggalJual || ''}`)),
+    };
+  }
+
+  getResellerBalanceSheet(asOfDate = '9999-12-31') {
+    const cutoff = asOfDate || '9999-12-31';
+    const ordersAsOf = (this.state.resellerOrders || []).filter((r) => {
+      const d = r.tanggalKirim || (r.createdAt || '').slice(0, 10) || '1970-01-01';
+      return d <= cutoff;
+    });
+
+    const soldAsOf = ordersAsOf.filter((r) => r.sold && (!r.tanggalJual || r.tanggalJual <= cutoff));
+    const soldIdSet = new Set(soldAsOf.map((r) => r.id));
+    const unsoldAsOf = ordersAsOf.filter((r) => !soldIdSet.has(r.id));
+
+    const getModal = (r) =>
+      Number(r.hargaModal ?? r.hargaTotal ?? (r.hargaBeli || 0) + (r.pajak || 0) + Number(r.biayaPengiriman ?? r.fee ?? 0));
+    const getShip = (r) => Number(r.biayaPengiriman ?? r.fee ?? 0);
+
+    let persediaanOtw = 0;
+    let persediaanToko = 0;
+    let otwCount = 0;
+    let tokoCount = 0;
+    for (const r of unsoldAsOf) {
+      const m = getModal(r);
+      if (r.arrivedAtStore) {
+        persediaanToko += m;
+        tokoCount += 1;
+      } else {
+        persediaanOtw += m;
+        otwCount += 1;
+      }
+    }
+    const persediaanTotal = persediaanOtw + persediaanToko;
+
+    let omzetSold = 0;
+    let hppSold = 0;
+    let kasMasukJual = 0;
+    for (const r of soldAsOf) {
+      omzetSold += Number(r.hargaJual || 0);
+      hppSold += getModal(r);
+      if (Array.isArray(r.salePayments) && r.salePayments.length > 0) {
+        kasMasukJual += r.salePayments
+          .filter((p) => !p.date || p.date <= cutoff)
+          .reduce((s, p) => s + Number(p.amount || 0), 0);
+      } else {
+        kasMasukJual += Number(r.salePaidAmount || 0);
+      }
+    }
+    const piutangCustomer = Math.max(0, omzetSold - kasMasukJual);
+    const expensesAsOf = (this.state.resellerExpenses || []).filter((e) => !e.expenseDate || e.expenseDate <= cutoff);
+    const totalPengeluaran = expensesAsOf.reduce((s, e) => s + Number(e.amount || 0), 0);
+    const keuntunganPenjualan = omzetSold - hppSold;
+    const akumulasiKeuntungan = keuntunganPenjualan - totalPengeluaran;
+
+    let totalUtangSup = 0;
+    let takeTanpaSup = 0;
+    let totalUtangPj = 0;
+    let pajakTanpaPj = 0;
+    let totalOngkir = 0;
+
+    for (const r of ordersAsOf) {
+      const supName = String(r.namaSeller || '').trim();
+      const pjName = String(r.pj || '').trim();
+      if (supName) totalUtangSup += Number(r.hargaBeli || 0);
+      else takeTanpaSup += Number(r.hargaBeli || 0);
+      if (pjName) totalUtangPj += Number(r.pajak || 0);
+      else pajakTanpaPj += Number(r.pajak || 0);
+      totalOngkir += getShip(r);
+    }
+
+    const debtPaysAsOf = (this.state.resellerDebtPayments || []).filter((p) => !p.paymentDate || p.paymentDate <= cutoff);
+    const bayarSup = debtPaysAsOf.filter((p) => p.partyType === 'SUPPLIER').reduce((s, p) => s + Number(p.amount || 0), 0);
+    const bayarPj = debtPaysAsOf.filter((p) => p.partyType === 'PJ').reduce((s, p) => s + Number(p.amount || 0), 0);
+
+    const withdrawalsAsOf = (this.state.resellerWithdrawals || []).filter((w) => !w.withdrawalDate || w.withdrawalDate <= cutoff);
+    const totalDitarik = withdrawalsAsOf.reduce((s, w) => s + Number(w.amount || 0), 0);
+    const sisaKeuntunganBisaDitarik = akumulasiKeuntungan - totalDitarik;
+
+    const sisaUtangSupplier = Math.max(0, totalUtangSup - bayarSup);
+    const sisaUtangPj = Math.max(0, totalUtangPj - bayarPj);
+    const overpaySup = Math.max(0, bayarSup - totalUtangSup);
+    const overpayPj = Math.max(0, bayarPj - totalUtangPj);
+
+    const netKas =
+      kasMasukJual -
+      bayarSup -
+      bayarPj -
+      takeTanpaSup -
+      pajakTanpaPj -
+      totalOngkir -
+      totalPengeluaran -
+      totalDitarik +
+      overpaySup +
+      overpayPj;
+    const kasBersih = netKas >= 0 ? netKas : 0;
+    const modalTalangan = netKas < 0 ? -netKas : 0;
+
+    const totalAset = kasBersih + persediaanTotal + piutangCustomer;
+    const totalLiabilitas = sisaUtangSupplier + sisaUtangPj;
+    const totalEkuitas = modalTalangan + sisaKeuntunganBisaDitarik;
+    const totalLiabilitasDanEkuitas = totalLiabilitas + totalEkuitas;
+    const selisihNeraca = totalAset - totalLiabilitasDanEkuitas;
+
+    return {
+      asOfDate: cutoff,
+      counts: {
+        totalUnits: ordersAsOf.length,
+        otwCount,
+        tokoCount,
+        soldCount: soldAsOf.length,
+        expenseCount: expensesAsOf.length,
+      },
+      aset: {
+        kasBersih,
+        persediaanOtw,
+        persediaanToko,
+        persediaanTotal,
+        piutangCustomer,
+        totalAset,
+      },
+      liabilitas: {
+        utangSupplier: sisaUtangSupplier,
+        utangPj: sisaUtangPj,
+        totalLiabilitas,
+      },
+      ekuitas: {
+        modalTalangan,
+        keuntunganPenjualan,
+        totalPengeluaran,
+        akumulasiKeuntungan,
+        totalDitarik,
+        sisaKeuntunganBisaDitarik,
+        totalEkuitas,
+      },
+      expenses: [...expensesAsOf].sort((a, b) => `${b.expenseDate || ''}_${b.createdAt || ''}`.localeCompare(`${a.expenseDate || ''}_${a.createdAt || ''}`)),
+      withdrawals: [...withdrawalsAsOf].sort((a, b) => `${b.withdrawalDate}_${b.createdAt || ''}`.localeCompare(`${a.withdrawalDate}_${a.createdAt || ''}`)),
+      totalLiabilitasDanEkuitas,
+      selisihNeraca,
+      flowDetail: {
+        omzetSold,
+        hppSold,
+        kasMasukJual,
+        bayarSup,
+        bayarPj,
+        totalOngkir,
+        totalPengeluaran,
+        totalDitarik,
+      },
+    };
+  }
+
+  /**
+   * Simple easy-to-read Neraca summary for Reseller:
+   * - Profit, Expenses & Withdrawals strictly follow the selected date range (resets to Rp0 on next month)
+   * - Running Stock (OTW & Toko), Purchase Debts & Separate Reseller Cash Accounts carry forward up to endDate
+   */
+  getResellerSimpleSummary({ startDate = '', endDate = '' } = {}) {
+    const asOfDate = endDate || todayWIB();
+    const periodPnl = this.getResellerProfitLoss({ startDate: startDate || '', endDate: endDate || '' });
+    const withdrawalRows = (this.state.resellerWithdrawals || [])
+      .filter((w) => (!startDate || (w.withdrawalDate || '') >= startDate) && (!endDate || (w.withdrawalDate || '') <= endDate))
+      .sort((a, b) => `${b.withdrawalDate || ''}_${b.createdAt || ''}`.localeCompare(`${a.withdrawalDate || ''}_${a.createdAt || ''}`));
+    const capPriveRows = (this.state.resellerCapitalTransactions || [])
+      .filter((c) => c.txType === 'DRAWING' && !c.isLoan)
+      .filter((c) => (!startDate || (c.txDate || '') >= startDate) && (!endDate || (c.txDate || '') <= endDate));
+    const ditarikPeriode =
+      withdrawalRows.reduce((s, w) => s + Number(w.amount || 0), 0) +
+      capPriveRows.reduce((s, c) => s + Number(c.amount || 0), 0);
+    const sisaKeuntunganPeriode = periodPnl.labaBersih - ditarikPeriode;
+
+    const bs = this.getResellerBalanceSheet(asOfDate);
+    const hasResellerAccounts = (this.state.resellerAccounts || []).some((a) => a.isActive);
+    const kasDanRekeningReseller = this.getResellerTotalCashBalance(asOfDate);
+    const loanSummary = this.getResellerLoanSummary(asOfDate);
+
+    return {
+      startDate: startDate || '',
+      endDate: endDate || '',
+      asOfDate,
+      periodPnl,
+      withdrawalRows,
+      capPriveRows,
+      ditarikPeriode,
+      sisaKeuntunganPeriode,
+      running: {
+        asOfDate,
+        otwCount: bs.counts.otwCount,
+        tokoCount: bs.counts.tokoCount,
+        persediaanOtw: bs.aset.persediaanOtw,
+        persediaanToko: bs.aset.persediaanToko,
+        persediaanTotal: bs.aset.persediaanTotal,
+        utangSupplier: bs.liabilitas.utangSupplier,
+        utangPj: bs.liabilitas.utangPj,
+        totalUtangPembelian: bs.liabilitas.totalLiabilitas,
+        kasBersih: bs.aset.kasBersih,
+        hasResellerAccounts,
+        kasDanRekeningReseller,
+        remainingLoan: loanSummary.remainingLoan,
+        akumulasiSisaKeuntunganAll: bs.ekuitas.sisaKeuntunganBisaDitarik,
+      },
+    };
+  }
+
+  // --------------------------------------------------------------------------
+  // 8B. SEPARATE RESELLER FINANCE (Kas & Rekening, Mutasi Saldo, Modal/Pinjaman)
+  // 100% isolated from Toko's accounts, transfers, capitalTransactions & journals!
+  // --------------------------------------------------------------------------
+  addResellerAccount({ name, type = 'bank', openingBalance = 0, openingDate = todayWIB() }) {
+    this._assertPermission('manageSales', 'Anda tidak memiliki izin menambah rekening Reseller');
+    const clean = String(name || '').trim();
+    if (!clean) throw new Error('Nama akun kas/rekening Reseller wajib diisi');
+    const ob = Number(openingBalance || 0);
+    this._assertIntegerAmount(ob, 'Saldo awal', { allowZero: true });
+    if (ob > 0) this._assertDate(openingDate, 'Tanggal saldo awal');
+    if (!Array.isArray(this.state.resellerAccounts)) this.state.resellerAccounts = [];
+    if (!Array.isArray(this.state.resellerCapitalTransactions)) this.state.resellerCapitalTransactions = [];
+
+    const acc = {
+      id: generateId('racc'),
+      name: clean,
+      type: String(type || 'bank').trim(),
+      openingBalance: ob,
+      openingDate: openingDate || todayWIB(),
+      isActive: true,
+      createdAt: new Date().toISOString(),
+    };
+    this.state.resellerAccounts.push(acc);
+
+    if (ob > 0) {
+      this.state.resellerCapitalTransactions.push({
+        id: generateId('rcap'),
+        accountId: acc.id,
+        txType: 'OPENING',
+        txDate: acc.openingDate,
+        amount: ob,
+        direction: 'IN',
+        isLoan: false,
+        borrowerName: '',
+        isLoanRepayment: false,
+        loanRepaymentAmount: 0,
+        notes: `Saldo awal akun ${clean}`,
+        createdBy: this.getCurrentUser()?.id || null,
+        createdAt: new Date().toISOString(),
+      });
+    }
+
+    this._logAudit('CREATE_RESELLER_ACCOUNT', 'resellerAccounts', acc.id, null, acc);
+    this._notify();
+    return acc;
+  }
+
+  updateResellerAccount(id, patch) {
+    this._assertPermission('manageSales', 'Anda tidak memiliki izin mengubah rekening Reseller');
+    const acc = (this.state.resellerAccounts || []).find((a) => a.id === id);
+    if (!acc) throw new Error('Akun kas/rekening Reseller tidak ditemukan');
+    const before = { ...acc };
+    if (patch.name !== undefined) {
+      const clean = String(patch.name || '').trim();
+      if (!clean) throw new Error('Nama akun wajib diisi');
+      acc.name = clean;
+    }
+    if (patch.type !== undefined) acc.type = String(patch.type || 'bank').trim();
+    if (patch.isActive !== undefined) acc.isActive = Boolean(patch.isActive);
+    this._logAudit('UPDATE_RESELLER_ACCOUNT', 'resellerAccounts', id, before, acc);
+    this._notify();
+    return acc;
+  }
+
+  deleteResellerAccount(id) {
+    this._assertPermission('manageSales', 'Anda tidak memiliki izin menghapus rekening Reseller');
+    const acc = (this.state.resellerAccounts || []).find((a) => a.id === id);
+    if (!acc) throw new Error('Akun kas/rekening Reseller tidak ditemukan');
+
+    const events = this._getResellerAccountEvents(id);
+    if (events.length > 0) {
+      throw new Error(`Akun "${acc.name}" masih memiliki ${events.length} riwayat transaksi. Nonaktifkan saja jika tidak digunakan.`);
+    }
+    this.state.resellerAccounts = (this.state.resellerAccounts || []).filter((a) => a.id !== id);
+    this._logAudit('DELETE_RESELLER_ACCOUNT', 'resellerAccounts', id, acc, null);
+    this._notify();
+    return true;
+  }
+
+  _getResellerAccountEvents(accountId) {
+    const events = [];
+    const accName = (id) => (this.state.resellerAccounts || []).find((a) => a.id === id)?.name || '-';
+    const TYPE_LABELS = { cash: 'Kas Reseller', bank: 'Bank', main_bank: 'Rekening Utama', ewallet: 'E-Wallet', other: 'Lainnya' };
+    const accObj = (this.state.resellerAccounts || []).find((a) => a.id === accountId);
+    const channelLabel = `${accObj?.name || '-'} (${TYPE_LABELS[accObj?.type] || accObj?.type || 'Akun'})`;
+
+    // 1. Capital, Opening, Loan, Prive, Adjustment
+    for (const c of this.state.resellerCapitalTransactions || []) {
+      if (c.accountId !== accountId) continue;
+      const isIn = c.direction === 'IN' || ['OPENING', 'INJECTION', 'ADJUSTMENT_IN'].includes(c.txType);
+      const sourceType =
+        c.txType === 'DRAWING' && c.isLoan
+          ? 'PINJAMAN'
+          : c.txType === 'INJECTION' && c.isLoanRepayment
+            ? 'BALIKIN_PINJAMAN'
+            : c.txType;
+      events.push({
+        id: c.id,
+        date: c.txDate || (c.createdAt || '').slice(0, 10) || '1970-01-01',
+        createdAt: c.createdAt || '',
+        sourceType,
+        channelLabel,
+        counterpart: c.borrowerName ? `Peminjam: ${c.borrowerName}` : '',
+        description: c.notes || sourceType,
+        debit: isIn ? Number(c.amount || 0) : 0,
+        credit: isIn ? 0 : Number(c.amount || 0),
+      });
+    }
+
+    // 2. Reseller Transfers
+    for (const t of this.state.resellerTransfers || []) {
+      if (t.sourceAccountId === accountId) {
+        const totalOut = Number(t.amount || 0) + Number(t.fee || 0);
+        events.push({
+          id: `${t.id}_out`,
+          date: t.transferDate || '1970-01-01',
+          createdAt: t.createdAt || '',
+          sourceType: 'MUTASI_KELUAR',
+          channelLabel,
+          counterpart: `Keluar ke ${accName(t.destinationAccountId)}${t.fee > 0 ? ` (+Admin Rp${t.fee.toLocaleString('id-ID')})` : ''}`,
+          description: t.notes || t.reference || `Transfer ke ${accName(t.destinationAccountId)}`,
+          debit: 0,
+          credit: totalOut,
+        });
+      }
+      if (t.destinationAccountId === accountId) {
+        events.push({
+          id: `${t.id}_in`,
+          date: t.transferDate || '1970-01-01',
+          createdAt: t.createdAt || '',
+          sourceType: 'MUTASI_MASUK',
+          channelLabel,
+          counterpart: `Masuk dari ${accName(t.sourceAccountId)}`,
+          description: t.notes || t.reference || `Transfer dari ${accName(t.sourceAccountId)}`,
+          debit: Number(t.amount || 0),
+          credit: 0,
+        });
+      }
+    }
+
+    // 3. Reseller Sales Payments credited to this account
+    for (const r of this.state.resellerOrders || []) {
+      if (!r.sold) continue;
+      if (Array.isArray(r.salePayments) && r.salePayments.length > 0) {
+        for (const p of r.salePayments) {
+          if (p.accountId !== accountId) continue;
+          events.push({
+            id: p.id || `${r.id}_pay`,
+            date: p.date || r.tanggalJual || '1970-01-01',
+            createdAt: r.updatedAt || r.createdAt || '',
+            sourceType: 'PENJUALAN',
+            channelLabel,
+            counterpart: p.method ? `Via ${p.method}` : '',
+            description: `Penjualan ${r.orderCode} - ${r.tipeHp} (${r.customerName || '-'})`,
+            debit: Number(p.amount || 0),
+            credit: 0,
+          });
+        }
+      } else if (r.saleAccountId === accountId && Number(r.salePaidAmount || 0) > 0) {
+        events.push({
+          id: `${r.id}_sale`,
+          date: r.tanggalJual || '1970-01-01',
+          createdAt: r.updatedAt || r.createdAt || '',
+          sourceType: 'PENJUALAN',
+          channelLabel,
+          counterpart: r.salePaymentMethod ? `Via ${r.salePaymentMethod}` : '',
+          description: `Penjualan ${r.orderCode} - ${r.tipeHp} (${r.customerName || '-'})`,
+          debit: Number(r.salePaidAmount || 0),
+          credit: 0,
+        });
+      }
+    }
+
+    // 4. Reseller Debt Payments (PJ & Supplier)
+    for (const p of this.state.resellerDebtPayments || []) {
+      if (p.accountId !== accountId) continue;
+      events.push({
+        id: p.id,
+        date: p.paymentDate || '1970-01-01',
+        createdAt: p.createdAt || '',
+        sourceType: 'BAYAR_UTANG',
+        channelLabel,
+        counterpart: p.partyType === 'SUPPLIER' ? `Supplier: ${p.partyName}` : `PJ: ${p.partyName}`,
+        description: `Bayar Utang ${p.partyType === 'SUPPLIER' ? 'Supplier' : 'PJ'} ${p.partyName}${p.notes ? ' - ' + p.notes : ''}`,
+        debit: 0,
+        credit: Number(p.amount || 0),
+      });
+    }
+
+    // 5. Reseller Operational Expenses
+    for (const e of this.state.resellerExpenses || []) {
+      if (e.accountId !== accountId) continue;
+      events.push({
+        id: e.id,
+        date: e.expenseDate || '1970-01-01',
+        createdAt: e.createdAt || '',
+        sourceType: 'PENGELUARAN',
+        channelLabel,
+        counterpart: `Kategori ${e.category || 'Operasional'}`,
+        description: e.notes ? `${e.category}: ${e.notes}` : e.category || 'Pengeluaran Reseller',
+        debit: 0,
+        credit: Number(e.amount || 0),
+      });
+    }
+
+    // 6. Reseller Profit Withdrawals
+    for (const w of this.state.resellerWithdrawals || []) {
+      if (w.accountId !== accountId) continue;
+      events.push({
+        id: w.id,
+        date: w.withdrawalDate || '1970-01-01',
+        createdAt: w.createdAt || '',
+        sourceType: 'TARIK_UNTUNG',
+        channelLabel,
+        counterpart: w.paymentMethod ? `Via ${w.paymentMethod}` : '',
+        description: w.notes ? `Tarik Keuntungan: ${w.notes}` : 'Tarik Keuntungan Reseller',
+        debit: 0,
+        credit: Number(w.amount || 0),
+      });
+    }
+
+    // 7. Reseller Shipping Payments (Bayar Ongkir per No. Resi)
+    for (const sp of this.state.resellerShippingPayments || []) {
+      if (sp.accountId !== accountId) continue;
+      events.push({
+        id: sp.id,
+        date: sp.paymentDate || '1970-01-01',
+        createdAt: sp.createdAt || '',
+        sourceType: 'BIAYA_ONGKIR',
+        channelLabel,
+        counterpart: `Resi ${sp.noResi || '-'}`,
+        description: sp.notes ? `Ongkir Resi ${sp.noResi}: ${sp.notes}` : `Bayar Ongkir Resi ${sp.noResi}`,
+        debit: 0,
+        credit: Number(sp.amount || 0),
+      });
+    }
+
+    return events.sort((a, b) =>
+      a.date === b.date ? (a.createdAt || '').localeCompare(b.createdAt || '') : a.date.localeCompare(b.date)
+    );
+  }
+
+  getResellerAccountBalance(accountId, asOfDate = null) {
+    const events = this._getResellerAccountEvents(accountId);
+    let bal = 0;
+    for (const ev of events) {
+      if (asOfDate && ev.date > asOfDate) continue;
+      bal += ev.debit - ev.credit;
+    }
+    return bal;
+  }
+
+  getResellerTotalCashBalance(asOfDate = null) {
+    let total = 0;
+    for (const acc of this.state.resellerAccounts || []) {
+      if (!acc.isActive) continue;
+      total += this.getResellerAccountBalance(acc.id, asOfDate);
+    }
+    return total;
+  }
+
+  getResellerAccountStatement(accountId, startDate = null, endDate = null) {
+    const events = this._getResellerAccountEvents(accountId);
+    let openingBalance = 0;
+    let running = 0;
+    const rows = [];
+
+    for (const ev of events) {
+      const delta = ev.debit - ev.credit;
+      if (startDate && ev.date < startDate) {
+        openingBalance += delta;
+        running += delta;
+        continue;
+      }
+      if (endDate && ev.date > endDate) continue;
+      running += delta;
+      rows.push({
+        ...ev,
+        flowDirection: ev.debit > 0 ? 'MASUK' : 'KELUAR',
+        delta,
+        runningBalance: running,
+      });
+    }
+
+    return {
+      accountId,
+      openingBalance,
+      closingBalance: running,
+      totalIn: rows.reduce((s, r) => s + r.debit, 0),
+      totalOut: rows.reduce((s, r) => s + r.credit, 0),
+      rows,
+    };
+  }
+
+  transferResellerBalance({
+    transferDate = todayWIB(),
+    sourceAccountId,
+    destinationAccountId,
+    amount,
+    fee = 0,
+    reference = '',
+    notes = '',
+  }) {
+    this._assertPermission('manageSales', 'Anda tidak memiliki izin mencatat mutasi saldo Reseller');
+    this._assertDate(transferDate, 'Tanggal transfer');
+    const amt = Number(amount || 0);
+    const feeAmt = Number(fee || 0);
+    this._assertIntegerAmount(amt, 'Nominal transfer');
+    this._assertIntegerAmount(feeAmt, 'Biaya admin transfer', { allowZero: true });
+    if (!sourceAccountId || !destinationAccountId) throw new Error('Akun asal dan akun tujuan wajib dipilih');
+    if (sourceAccountId === destinationAccountId) throw new Error('Akun asal dan akun tujuan tidak boleh sama');
+
+    const src = (this.state.resellerAccounts || []).find((a) => a.id === sourceAccountId && a.isActive);
+    const dst = (this.state.resellerAccounts || []).find((a) => a.id === destinationAccountId && a.isActive);
+    if (!src || !dst) throw new Error('Akun asal atau tujuan Reseller tidak valid');
+
+    const srcBal = this.getResellerAccountBalance(src.id);
+    if (!this.state.business.allowNegativeCash && srcBal < amt + feeAmt) {
+      throw new Error(`Saldo ${src.name} tidak mencukupi (Saldo: Rp${srcBal.toLocaleString('id-ID')})`);
+    }
+
+    if (!Array.isArray(this.state.resellerTransfers)) this.state.resellerTransfers = [];
+    const user = this.getCurrentUser();
+    const trf = {
+      id: generateId('rtrf'),
+      transferDate,
+      sourceAccountId: src.id,
+      destinationAccountId: dst.id,
+      amount: amt,
+      fee: feeAmt,
+      reference: String(reference || '').trim(),
+      notes: String(notes || '').trim(),
+      createdBy: user?.id || null,
+      createdByName: user?.displayName || 'System',
+      createdAt: new Date().toISOString(),
+    };
+    this.state.resellerTransfers.push(trf);
+    this._logAudit('CREATE_RESELLER_TRANSFER', 'resellerTransfers', trf.id, null, trf);
+    this._notify();
+    return trf;
+  }
+
+  updateResellerTransfer(id, patch) {
+    this._assertPermission('manageSales', 'Anda tidak memiliki izin mengubah mutasi saldo Reseller');
+    const trf = (this.state.resellerTransfers || []).find((t) => t.id === id);
+    if (!trf) throw new Error('Data mutasi transfer Reseller tidak ditemukan');
+    const before = { ...trf };
+
+    const nextDate = patch.transferDate !== undefined ? String(patch.transferDate).trim() : trf.transferDate;
+    const nextSrcId = patch.sourceAccountId !== undefined ? patch.sourceAccountId : trf.sourceAccountId;
+    const nextDstId = patch.destinationAccountId !== undefined ? patch.destinationAccountId : trf.destinationAccountId;
+    const nextAmt = patch.amount !== undefined ? Number(patch.amount) : trf.amount;
+    const nextFee = patch.fee !== undefined ? Number(patch.fee) : trf.fee || 0;
+
+    this._assertDate(nextDate, 'Tanggal transfer');
+    this._assertIntegerAmount(nextAmt, 'Nominal transfer');
+    this._assertIntegerAmount(nextFee, 'Biaya admin transfer', { allowZero: true });
+    if (nextSrcId === nextDstId) throw new Error('Akun asal dan akun tujuan tidak boleh sama');
+    const src = (this.state.resellerAccounts || []).find((a) => a.id === nextSrcId && a.isActive);
+    const dst = (this.state.resellerAccounts || []).find((a) => a.id === nextDstId && a.isActive);
+    if (!src || !dst) throw new Error('Akun asal atau tujuan Reseller tidak valid');
+
+    trf.transferDate = nextDate;
+    trf.sourceAccountId = src.id;
+    trf.destinationAccountId = dst.id;
+    trf.amount = nextAmt;
+    trf.fee = nextFee;
+    if (patch.reference !== undefined) trf.reference = String(patch.reference || '').trim();
+    if (patch.notes !== undefined) trf.notes = String(patch.notes || '').trim();
+    trf.updatedAt = new Date().toISOString();
+
+    this._logAudit('UPDATE_RESELLER_TRANSFER', 'resellerTransfers', id, before, trf);
+    this._notify();
+    return trf;
+  }
+
+  deleteResellerTransfer(id) {
+    this._assertPermission('manageSales', 'Anda tidak memiliki izin menghapus mutasi saldo Reseller');
+    const idx = (this.state.resellerTransfers || []).findIndex((t) => t.id === id);
+    if (idx < 0) throw new Error('Data mutasi transfer Reseller tidak ditemukan');
+    const [removed] = this.state.resellerTransfers.splice(idx, 1);
+    this._logAudit('DELETE_RESELLER_TRANSFER', 'resellerTransfers', id, removed, null);
+    this._notify();
+    return true;
+  }
+
+  getResellerLoanSummary(asOfDate = null) {
+    const txs = (this.state.resellerCapitalTransactions || []).filter(
+      (c) => !asOfDate || (c.txDate && c.txDate <= asOfDate)
+    );
+    let totalBorrowed = 0;
+    let totalRepaidRaw = 0;
+    let loanCount = 0;
+    let repaymentCount = 0;
+
+    for (const c of txs) {
+      if (c.txType === 'DRAWING' && c.isLoan) {
+        totalBorrowed += c.amount || 0;
+        loanCount += 1;
+      } else if (c.txType === 'INJECTION' && c.isLoanRepayment) {
+        const applied =
+          typeof c.loanRepaymentAmount === 'number' && c.loanRepaymentAmount >= 0
+            ? c.loanRepaymentAmount
+            : c.amount || 0;
+        totalRepaidRaw += applied;
+        repaymentCount += 1;
+      }
+    }
+
+    const totalRepaid = Math.min(totalBorrowed, totalRepaidRaw);
+    const remainingLoan = Math.max(0, totalBorrowed - totalRepaidRaw);
+    const progressPct = totalBorrowed > 0 ? Math.min(100, Math.round((totalRepaid / totalBorrowed) * 100)) : 0;
+
+    return { totalBorrowed, totalRepaid, remainingLoan, loanCount, repaymentCount, progressPct };
+  }
+
+  recordResellerCapitalTransaction({
+    accountId,
+    txType,
+    txDate = todayWIB(),
+    amount,
+    notes = '',
+    isLoan = false,
+    borrowerName = '',
+    isLoanRepayment = false,
+  }) {
+    this._assertPermission('manageSales', 'Anda tidak memiliki izin mencatat transaksi modal Reseller');
+    this._assertDate(txDate, 'Tanggal transaksi');
+    const amt = Number(amount || 0);
+    this._assertIntegerAmount(amt, 'Nominal');
+
+    const account = (this.state.resellerAccounts || []).find((a) => a.id === accountId && a.isActive);
+    if (!account) throw new Error('Akun kas/rekening Reseller tidak valid');
+
+    const cleanNotes = String(notes || '').trim();
+    const cleanBorrower = String(borrowerName || '').trim();
+    if ((txType === 'ADJUSTMENT_IN' || txType === 'ADJUSTMENT_OUT') && !cleanNotes) {
+      throw new Error('Alasan penyesuaian saldo wajib diisi');
+    }
+
+    const loanSummaryBefore = this.getResellerLoanSummary();
+    const effectiveIsLoan = txType === 'DRAWING' && Boolean(isLoan);
+    let effectiveIsLoanRepayment = txType === 'INJECTION' && Boolean(isLoanRepayment);
+
+    if (txType === 'INJECTION' && loanSummaryBefore.remainingLoan > 0 && !effectiveIsLoanRepayment) {
+      throw new Error(
+        `Masih ada sisa pinjaman ke saldo Reseller sebesar Rp${loanSummaryBefore.remainingLoan.toLocaleString('id-ID')}. Wajib ceklis "Balikin Pinjaman" saat menyetor modal.`
+      );
+    }
+
+    const isOut = txType === 'DRAWING' || txType === 'ADJUSTMENT_OUT';
+    if (isOut) {
+      const bal = this.getResellerAccountBalance(account.id);
+      if (!this.state.business.allowNegativeCash && bal < amt) {
+        throw new Error(`Saldo ${account.name} tidak mencukupi`);
+      }
+    }
+
+    let loanRepaymentAmount = 0;
+    if (txType === 'INJECTION' && effectiveIsLoanRepayment && loanSummaryBefore.remainingLoan > 0) {
+      loanRepaymentAmount = Math.min(amt, loanSummaryBefore.remainingLoan);
+    } else {
+      effectiveIsLoanRepayment = false;
+    }
+
+    if (!Array.isArray(this.state.resellerCapitalTransactions)) this.state.resellerCapitalTransactions = [];
+    const tx = {
+      id: generateId('rcap'),
+      accountId: account.id,
+      txType,
+      txDate,
+      amount: amt,
+      direction: isOut ? 'OUT' : 'IN',
+      isLoan: effectiveIsLoan,
+      borrowerName: effectiveIsLoan || effectiveIsLoanRepayment ? cleanBorrower : '',
+      isLoanRepayment: effectiveIsLoanRepayment,
+      loanRepaymentAmount,
+      notes: cleanNotes,
+      createdBy: this.getCurrentUser()?.id || null,
+      createdAt: new Date().toISOString(),
+    };
+    this.state.resellerCapitalTransactions.push(tx);
+    this._logAudit('RESELLER_CAPITAL_TX', 'resellerCapitalTransactions', tx.id, null, tx);
+    this._notify();
+    return tx;
+  }
+
+  updateResellerCapitalTransaction(txId, patch) {
+    this._assertPermission('manageSales', 'Anda tidak memiliki izin mengubah transaksi modal Reseller');
+    const tx = (this.state.resellerCapitalTransactions || []).find((c) => c.id === txId);
+    if (!tx) throw new Error('Transaksi modal Reseller tidak ditemukan');
+    const before = { ...tx };
+
+    const nextAccId = patch.accountId !== undefined ? patch.accountId : tx.accountId;
+    const nextType = patch.txType !== undefined ? patch.txType : tx.txType;
+    const nextDate = patch.txDate !== undefined ? patch.txDate : tx.txDate;
+    const nextAmt = patch.amount !== undefined ? Number(patch.amount) : tx.amount;
+    const nextNotes = patch.notes !== undefined ? String(patch.notes || '').trim() : tx.notes;
+    const nextIsLoan = nextType === 'DRAWING' ? (patch.isLoan !== undefined ? Boolean(patch.isLoan) : Boolean(tx.isLoan)) : false;
+    const nextIsLoanRepayment =
+      nextType === 'INJECTION'
+        ? patch.isLoanRepayment !== undefined
+          ? Boolean(patch.isLoanRepayment)
+          : Boolean(tx.isLoanRepayment)
+        : false;
+    const nextBorrower =
+      nextIsLoan || nextIsLoanRepayment
+        ? patch.borrowerName !== undefined
+          ? String(patch.borrowerName || '').trim()
+          : tx.borrowerName || ''
+        : '';
+
+    this._assertDate(nextDate, 'Tanggal transaksi');
+    this._assertIntegerAmount(nextAmt, 'Nominal');
+    const account = (this.state.resellerAccounts || []).find((a) => a.id === nextAccId && a.isActive);
+    if (!account) throw new Error('Akun kas/rekening Reseller tidak valid');
+
+    let otherBorrowed = 0;
+    let otherRepaid = 0;
+    for (const c of this.state.resellerCapitalTransactions || []) {
+      if (c.id === tx.id) continue;
+      if (c.txType === 'DRAWING' && c.isLoan) otherBorrowed += c.amount || 0;
+      else if (c.txType === 'INJECTION' && c.isLoanRepayment) {
+        otherRepaid += typeof c.loanRepaymentAmount === 'number' ? c.loanRepaymentAmount : c.amount || 0;
+      }
+    }
+    const otherRemainingLoan = Math.max(0, otherBorrowed - otherRepaid);
+    const nextLoanRepaymentAmount =
+      nextType === 'INJECTION' && nextIsLoanRepayment && otherRemainingLoan > 0
+        ? Math.min(nextAmt, otherRemainingLoan)
+        : 0;
+
+    const isOut = nextType === 'DRAWING' || nextType === 'ADJUSTMENT_OUT';
+    tx.accountId = account.id;
+    tx.txType = nextType;
+    tx.txDate = nextDate;
+    tx.amount = nextAmt;
+    tx.direction = isOut ? 'OUT' : 'IN';
+    tx.isLoan = nextIsLoan;
+    tx.borrowerName = nextBorrower;
+    tx.isLoanRepayment = nextType === 'INJECTION' && nextIsLoanRepayment && nextLoanRepaymentAmount > 0;
+    tx.loanRepaymentAmount = nextLoanRepaymentAmount;
+    tx.notes = nextNotes;
+
+    this._logAudit('UPDATE_RESELLER_CAPITAL_TX', 'resellerCapitalTransactions', tx.id, before, { ...tx });
+    this._notify();
+    return tx;
+  }
+
+  deleteResellerCapitalTransaction(txId) {
+    this._assertPermission('manageSales', 'Anda tidak memiliki izin menghapus transaksi modal Reseller');
+    const tx = (this.state.resellerCapitalTransactions || []).find((c) => c.id === txId);
+    if (!tx) throw new Error('Transaksi modal Reseller tidak ditemukan');
+    this.state.resellerCapitalTransactions = (this.state.resellerCapitalTransactions || []).filter((c) => c.id !== txId);
+    this._logAudit('DELETE_RESELLER_CAPITAL_TX', 'resellerCapitalTransactions', txId, tx, null);
     this._notify();
     return true;
   }
@@ -4669,6 +7073,13 @@ export class IStockEngine {
     this.state.sales = [];
     this.state.barters = [];
     this.state.resellerOrders = [];
+    this.state.resellerDebtPayments = [];
+    this.state.resellerShippingPayments = [];
+    this.state.resellerWithdrawals = [];
+    this.state.resellerExpenses = [];
+    this.state.resellerStockOpnames = [];
+    this.state.resellerTransfers = [];
+    this.state.resellerCapitalTransactions = [];
     this.state.payments = [];
     this.state.settlements = [];
     this.state.settlementAllocations = [];
@@ -4678,7 +7089,7 @@ export class IStockEngine {
     this.state.stockOpnames = [];
     this.state.journalEntries = [];
     this.state.auditLogs = [];
-    this.state.sequences = { sale: 0, barter: 0, payment: 0, stockOpname: 0, reseller: 0 };
+    this.state.sequences = { sale: 0, barter: 0, payment: 0, stockOpname: 0, reseller: 0, resellerStockOpname: 0 };
 
     if (savedOpening) {
       // Keep user's saved Opening Finance settings & re-post balanced opening journals
@@ -4703,6 +7114,9 @@ export class IStockEngine {
     this.state.openingFinance = null;
     for (const acc of this.state.accounts || []) {
       acc.openingBalance = 0;
+    }
+    for (const racc of this.state.resellerAccounts || []) {
+      racc.openingBalance = 0;
     }
 
     this._notify();

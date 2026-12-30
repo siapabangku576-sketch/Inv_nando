@@ -1,4 +1,4 @@
-// Page: Accounts (Kas & Rekening, Mutasi per Akun, Modal / Prive / Pinjaman Saldo Toko — Full CRUD)
+// Page: Accounts (Kas & Rekening, Mutasi per Akun, Modal / Prive / Pinjaman Saldo Toko - Full CRUD)
 
 import { escapeHTML, formatDateID, formatIDR, formatIDRInput, parseIDR, todayWIB } from '../utils/format.js';
 import { icon } from '../components/icons.js';
@@ -37,6 +37,23 @@ const CAP_LABELS = {
   DRAWING: 'Prive / Tarik (-)',
   ADJUSTMENT_IN: 'Penyesuaian (+)',
   ADJUSTMENT_OUT: 'Penyesuaian (-)',
+};
+
+const STMT_TYPE_LABELS = {
+  OPENING: 'Saldo Awal',
+  OPENING_BALANCE: 'Saldo Awal',
+  OPENING_FINANCE: 'Saldo Awal',
+  INJECTION: 'Setoran Modal',
+  DRAWING: 'Prive / Tarik',
+  ADJUSTMENT_IN: 'Penyesuaian (+)',
+  ADJUSTMENT_OUT: 'Penyesuaian (-)',
+  TRANSFER: 'Mutasi Saldo',
+  SALE: 'Penjualan',
+  PAYMENT: 'Pembayaran Penjualan',
+  PAYMENT_REVERSAL: 'Batal Pembayaran',
+  SETTLEMENT: 'Pencairan Dana',
+  EXPENSE: 'Pengeluaran',
+  UNIT_PURCHASE: 'Beli Stok HP',
 };
 
 function getCapitalRowBadge(c) {
@@ -240,7 +257,7 @@ export function renderAccountsPage(container, ctx) {
                                 </div>
                                 ${r.counterpart ? `<div style="font-size:11.5px;color:var(--muted);margin-top:2px;">${escapeHTML(r.counterpart)}</div>` : ''}
                               </td>
-                              <td><span class="badge badge-neutral">${escapeHTML(r.sourceType)}</span></td>
+                              <td><span class="badge badge-neutral">${escapeHTML(STMT_TYPE_LABELS[r.sourceType] || r.sourceType)}</span></td>
                               <td>${escapeHTML(r.description)}</td>
                               <td class="num" style="color:var(--success);font-weight:600;">${r.debit > 0 ? formatIDR(r.debit) : '-'}</td>
                               <td class="num" style="color:var(--danger);font-weight:600;">${r.credit > 0 ? formatIDR(r.credit) : '-'}</td>
@@ -404,7 +421,7 @@ function openCapitalTxModal(engine, accounts, opts = {}) {
         <div class="form-field">
           <label>Jenis Transaksi <span class="req">*</span></label>
           <select class="input" name="txType" id="cap-tx-type" required>
-            <option value="INJECTION" ${defaultTxType === 'INJECTION' ? 'selected' : ''}>Setoran Modal (+)</option>
+            <option value="INJECTION" ${defaultTxType === 'INJECTION' ? 'selected' : ''}>Setoran Modal / Balikin Pinjaman (+)</option>
             <option value="DRAWING" ${defaultTxType === 'DRAWING' ? 'selected' : ''}>Penarikan Modal / Prive / Pinjam (-)</option>
             <option value="ADJUSTMENT_IN" ${defaultTxType === 'ADJUSTMENT_IN' ? 'selected' : ''}>Penyesuaian Saldo Tambah (+)</option>
             <option value="ADJUSTMENT_OUT" ${defaultTxType === 'ADJUSTMENT_OUT' ? 'selected' : ''}>Penyesuaian Saldo Kurang (-)</option>
@@ -639,7 +656,7 @@ function openEditCapitalModal(txId, engine, accounts) {
           <label>Jenis Transaksi</label>
           <select class="input" name="txType" id="edit-cap-type">
             <option value="OPENING" ${tx.txType === 'OPENING' ? 'selected' : ''}>Saldo Awal (+)</option>
-            <option value="INJECTION" ${tx.txType === 'INJECTION' ? 'selected' : ''}>Setoran Modal (+)</option>
+            <option value="INJECTION" ${tx.txType === 'INJECTION' ? 'selected' : ''}>Setoran Modal / Balikin Pinjaman (+)</option>
             <option value="DRAWING" ${tx.txType === 'DRAWING' ? 'selected' : ''}>Prive / Penarikan / Pinjam (-)</option>
             <option value="ADJUSTMENT_IN" ${tx.txType === 'ADJUSTMENT_IN' ? 'selected' : ''}>Penyesuaian Tambah (+)</option>
             <option value="ADJUSTMENT_OUT" ${tx.txType === 'ADJUSTMENT_OUT' ? 'selected' : ''}>Penyesuaian Kurang (-)</option>

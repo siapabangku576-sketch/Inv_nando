@@ -1376,6 +1376,10 @@ tbody tr:hover { background: #F8FAFE; }
   grid-template-columns: repeat(3, minmax(0, 1fr));
 }
 
+.form-grid.cols-4 {
+  grid-template-columns: repeat(4, minmax(0, 1fr));
+}
+
 .form-field {
   display: flex;
   flex-direction: column;
@@ -2306,7 +2310,7 @@ tbody tr:hover { background: #F8FAFE; }
   .sidebar-backdrop.open { display: block; }
   .main-area { margin-left: 0; }
   .menu-toggle { display: inline-flex; }
-  .grid-2, .grid-3, .form-grid, .form-grid.cols-3 { grid-template-columns: 1fr; }
+  .grid-2, .grid-3, .form-grid, .form-grid.cols-3, .form-grid.cols-4 { grid-template-columns: 1fr; }
   .kpi-grid { grid-template-columns: repeat(2, minmax(0, 1fr)); }
   .content-body { padding: 16px 16px 96px; }
   .copyright-bar-wrap { left: 0; right: 0; padding: 12px 16px 14px; }
@@ -2751,19 +2755,27 @@ tbody tr:hover { background: #F8FAFE; }
 .rsl-assign-btn {
   display: inline-flex;
   align-items: center;
-  gap: 4px;
-  height: 24px;
-  padding: 0 9px;
+  justify-content: center;
+  gap: 5px;
+  min-height: 28px;
+  padding: 4px 10px;
   margin-top: 3px;
-  border-radius: 6px;
+  border-radius: 7px;
   border: 1px solid #C4D9FA;
   background: var(--tint);
   color: var(--primary);
   font: inherit;
-  font-size: 11px;
+  font-size: 11.5px;
   font-weight: 600;
+  line-height: 1.25;
+  white-space: nowrap;
+  flex-shrink: 0;
   cursor: pointer;
   transition: background 0.14s ease, color 0.14s ease, border-color 0.14s ease;
+}
+
+.rsl-assign-btn svg {
+  flex-shrink: 0;
 }
 
 .rsl-assign-btn:hover {
@@ -3125,6 +3137,347 @@ tr.rsl-row-black .act-btn:hover {
   font-weight: 600;
   cursor: not-allowed;
   opacity: 0.85;
+}
+
+.rsl-arrival-controls {
+  display: inline-flex;
+  flex-direction: column;
+  align-items: flex-start;
+  gap: 4px;
+}
+
+.rsl-inline-check {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  font-size: 11.5px;
+  font-weight: 600;
+  cursor: pointer;
+  user-select: none;
+}
+
+.rsl-inline-check.disabled {
+  opacity: 0.45;
+  cursor: not-allowed;
+}
+
+.rsl-inline-check.disabled input {
+  cursor: not-allowed;
+}
+
+.rsl-check-bc {
+  accent-color: var(--primary);
+}
+
+.rsl-imei-locked {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  margin-top: 4px;
+  padding: 2px 8px;
+  border-radius: 6px;
+  background: var(--surface-tray);
+  color: var(--muted);
+  font-size: 11px;
+  font-weight: 500;
+}
+
+.rsl-debt-pill {
+  display: inline-flex;
+  align-items: center;
+  padding: 0 6px;
+  margin-left: 4px;
+  border-radius: 999px;
+  background: var(--danger-soft);
+  color: var(--danger);
+  font-size: 10px;
+  font-weight: 700;
+}
+
+tr.rsl-row-black .rsl-debt-pill {
+  background: rgba(244, 63, 94, 0.24);
+  color: #FDA4AF;
+}
+
+.rsl-link-btn {
+  border: none;
+  background: transparent;
+  color: var(--primary);
+  font: inherit;
+  font-size: 11px;
+  font-weight: 600;
+  padding: 2px 0 0;
+  cursor: pointer;
+  text-decoration: underline;
+  text-underline-offset: 2px;
+}
+
+tr.rsl-row-black .rsl-link-btn {
+  color: #93C5FD;
+}
+
+.rsl-totals-bar {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: 12px 20px;
+  padding: 12px 18px;
+  border-top: 1px solid var(--border);
+  background: var(--surface-tray);
+  font-size: 12.5px;
+  color: var(--muted);
+}
+
+.rsl-totals-bar strong {
+  color: var(--text);
+  margin-left: 4px;
+}
+
+.rsl-debt-toggle-tray {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 10px;
+  margin-top: 14px;
+}
+
+.rsl-debt-toggle-item,
+.rsl-bc-box {
+  display: flex;
+  align-items: flex-start;
+  gap: 10px;
+  padding: 11px 13px;
+  border: 1px solid var(--border-strong);
+  border-radius: var(--radius-md);
+  background: var(--surface);
+  cursor: pointer;
+  transition: border-color 0.14s ease, background 0.14s ease;
+}
+
+.rsl-debt-toggle-item:hover,
+.rsl-bc-box:hover {
+  border-color: var(--primary);
+  background: #F7FAFF;
+}
+
+.rsl-debt-toggle-item input,
+.rsl-bc-box input {
+  width: 17px;
+  height: 17px;
+  margin-top: 2px;
+  accent-color: var(--primary);
+  flex-shrink: 0;
+}
+
+.rsl-debt-toggle-item strong,
+.rsl-bc-box strong {
+  display: block;
+  font-size: 12.5px;
+  color: var(--text);
+}
+
+.rsl-debt-toggle-item span,
+.rsl-bc-box span {
+  display: block;
+  font-size: 11.5px;
+  color: var(--muted);
+  margin-top: 2px;
+  line-height: 1.4;
+}
+
+.rsl-debt-mini-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  padding: 9px 11px;
+  border: 1px solid var(--border);
+  border-radius: var(--radius-md);
+  background: var(--background);
+}
+
+.rsl-debt-progress {
+  width: 120px;
+  height: 5px;
+  border-radius: 999px;
+  background: var(--surface-tray);
+  margin-top: 5px;
+  overflow: hidden;
+}
+
+.rsl-debt-progress-fill {
+  height: 100%;
+  border-radius: 999px;
+  transition: width 0.2s ease;
+}
+
+/* Per-No. Resi Group Cards in List Barang */
+.rsl-resi-groups-wrap {
+  display: flex;
+  flex-direction: column;
+  gap: 14px;
+  padding: 16px;
+}
+
+.rsl-resi-group-card {
+  border: 1px solid var(--border-strong);
+  border-radius: var(--radius);
+  background: var(--surface);
+  overflow: hidden;
+}
+
+.rsl-resi-group-card.tone-arrived {
+  border-color: #A7F3D0;
+}
+
+.rsl-resi-group-card.tone-sold {
+  border-color: #334155;
+}
+
+.rsl-resi-group-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  flex-wrap: wrap;
+  padding: 12px 16px;
+  background: var(--surface-tray);
+  border-bottom: 1px solid var(--border);
+}
+
+.rsl-resi-group-card.tone-arrived .rsl-resi-group-head {
+  background: #ECFDF5;
+  border-bottom-color: #A7F3D0;
+}
+
+.rsl-resi-group-card.tone-sold .rsl-resi-group-head {
+  background: #0F172A;
+  color: #F8FAFC;
+  border-bottom-color: #1E293B;
+}
+
+.rsl-resi-head-left,
+.rsl-resi-head-actions {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+
+.rsl-resi-main-check {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  cursor: pointer;
+}
+
+.rsl-resi-meta-strip {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 8px 16px;
+  padding: 9px 16px;
+  background: var(--background);
+  border-bottom: 1px solid var(--border);
+  font-size: 12px;
+  color: var(--muted);
+}
+
+.rsl-resi-meta-strip strong {
+  color: var(--text);
+}
+
+.rsl-resi-btn {
+  border: 1px solid #C7DBFB;
+  cursor: pointer;
+  margin-top: 0;
+  transition: background 0.14s ease, color 0.14s ease;
+}
+
+.rsl-resi-btn:hover {
+  background: var(--primary);
+  color: #FFFFFF;
+  border-color: var(--primary);
+}
+
+/* Multi-Card Shipment Input Modal (1 Card = Info Pengiriman + Daftar Unit) */
+.rsl-ship-card {
+  border: 1.5px solid var(--border-strong);
+  border-radius: var(--radius);
+  background: var(--surface);
+  overflow: visible;
+}
+
+.rsl-ship-card-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  flex-wrap: wrap;
+  padding: 11px 14px;
+  background: var(--surface-tray);
+  border-bottom: 1px solid var(--border);
+  border-radius: var(--radius) var(--radius) 0 0;
+}
+
+.rsl-ship-card-body {
+  padding: 14px;
+}
+
+.rsl-sub-label {
+  font-size: 12px;
+  font-weight: 700;
+  color: var(--primary);
+  text-transform: uppercase;
+  letter-spacing: 0.03em;
+  margin-bottom: 10px;
+}
+
+.rsl-unit-row-box {
+  border: 1px solid var(--border);
+  border-radius: var(--radius-md);
+  background: var(--background);
+  padding: 12px;
+}
+
+.rsl-unit-row-head {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+  margin-bottom: 10px;
+  padding-bottom: 8px;
+  border-bottom: 1px dashed var(--border);
+}
+
+/* Per-Resi Arrival & IMEI Checklist Modal Rows */
+.rsl-resi-unit-check-row {
+  border: 1px solid var(--border-strong);
+  border-radius: var(--radius-md);
+  background: var(--background);
+  padding: 12px;
+}
+
+.rsl-resi-unit-check-row.sold {
+  background: var(--surface-tray);
+  opacity: 0.8;
+}
+
+.rsl-resi-unit-top {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  flex-wrap: wrap;
+}
+
+@media (max-width: 900px) {
+  .form-grid.cols-4 {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+  .rsl-debt-toggle-tray {
+    grid-template-columns: 1fr;
+  }
 }
 
 @media (max-width: 1024px) {

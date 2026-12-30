@@ -831,11 +831,11 @@ export function openCreateSaleModal(engine, preselectUnitId = null, defaultBarte
           paySection.style.display = customerDue > 0 ? 'block' : 'none';
           if (price > 0 && tiVal > 0) {
             if (customerDue > 0) {
-              barterDirBanner.innerHTML = `<div class="alert alert-success" style="margin:0;">${icon('trendingUp', 16)}<div><strong>Pelanggan Menambah Dana: ${formatIDR(customerDue)}</strong> — Uang selisih masuk ke akun penerima (bisa lunas atau cicil lewat + Pembayaran).</div></div>`;
+              barterDirBanner.innerHTML = `<div class="alert alert-success" style="margin:0;">${icon('trendingUp', 16)}<div><strong>Pelanggan Menambah Dana: ${formatIDR(customerDue)}</strong> - Uang selisih masuk ke akun penerima (bisa lunas atau cicil lewat + Pembayaran).</div></div>`;
             } else if (storeTopUp > 0) {
-              barterDirBanner.innerHTML = `<div class="alert alert-warning" style="margin:0;">${icon('wallet', 16)}<div><strong>Toko Menambah Dana ke Pelanggan: ${formatIDR(storeTopUp)}</strong> — Dana otomatis dipotong dari Akun Sumber Dana Tambahan Toko di atas.</div></div>`;
+              barterDirBanner.innerHTML = `<div class="alert alert-warning" style="margin:0;">${icon('wallet', 16)}<div><strong>Toko Menambah Dana ke Pelanggan: ${formatIDR(storeTopUp)}</strong> - Dana otomatis dipotong dari Akun Sumber Dana Tambahan Toko di atas.</div></div>`;
             } else {
-              barterDirBanner.innerHTML = `<div class="alert alert-info" style="margin:0;">${icon('repeat', 16)}<div><strong>Barter Impas (Rp0)</strong> — Tidak ada uang masuk/keluar; unit keluar terjual dan unit masuk tercatat di persediaan.</div></div>`;
+              barterDirBanner.innerHTML = `<div class="alert alert-info" style="margin:0;">${icon('repeat', 16)}<div><strong>Barter Impas (Rp0)</strong> - Tidak ada uang masuk/keluar; unit keluar terjual dan unit masuk tercatat di persediaan.</div></div>`;
             }
           } else {
             barterDirBanner.innerHTML = '';
@@ -937,7 +937,7 @@ export function openCreateSaleModal(engine, preselectUnitId = null, defaultBarte
           } else {
             const drf = engine.createDraftTransaction(payload);
             salesFilter.viewTab = 'draft';
-            showToast(`Disimpan sebagai Draft (${drf.number}) — bisa dilanjutkan kapan saja`);
+            showToast(`Disimpan sebagai Draft (${drf.number}) - bisa dilanjutkan kapan saja`);
           }
           closeModal();
         } catch (err) {
@@ -1080,7 +1080,7 @@ function openEditSaleModal(saleId, engine) {
   const platforms = engine.state.platforms.filter((p) => p.isActive);
 
   openModal({
-    title: `Edit Penjualan — ${sale.saleNumber}`,
+    title: `Edit Penjualan - ${sale.saleNumber}`,
     bodyHTML: `
       <form id="edit-sale-form" class="form-grid">
         <div class="form-field">
@@ -1152,7 +1152,7 @@ function openEditPaymentModal(paymentId, saleId, engine) {
   const accounts = engine.state.accounts.filter((a) => a.isActive);
 
   openModal({
-    title: `Edit Pembayaran — ${payment.receiptNumber || payment.id}`,
+    title: `Edit Pembayaran - ${payment.receiptNumber || payment.id}`,
     bodyHTML: `
       <form id="edit-pay-form" class="form-grid">
         <div class="form-field">
@@ -1253,7 +1253,7 @@ export function openSaleDetailModal(saleId, engine, { openAddPayment = false } =
   const formIdempKey = generateId('pay');
 
   openModal({
-    title: `Detail & Pembayaran — ${sale.saleNumber}`,
+    title: `Detail & Pembayaran - ${sale.saleNumber}`,
     size: 'lg',
     bodyHTML: `
       <div class="summary-box" style="margin-top:0;margin-bottom:14px;">
@@ -1509,7 +1509,7 @@ function openReverseSaleModal(saleId, engine) {
   const accounts = engine.state.accounts.filter((a) => a.isActive);
 
   openModal({
-    title: `Pembatalan / Retur — ${summary.sale.saleNumber}`,
+    title: `Pembatalan / Retur - ${summary.sale.saleNumber}`,
     bodyHTML: `
       <div class="alert alert-warning">
         ${icon('alertTriangle', 18)}
@@ -1537,7 +1537,7 @@ function openReverseSaleModal(saleId, engine) {
         <div class="form-field full">
           <label class="checkbox-card">
             <input type="checkbox" name="returnToStock" checked />
-            <span><strong>Unit sudah diterima kembali & lulus pengecekan</strong> — kembalikan status unit menjadi Siap Jual dan pulihkan nilai persediaan.</span>
+            <span><strong>Unit sudah diterima kembali & lulus pengecekan</strong> - kembalikan status unit menjadi Siap Jual dan pulihkan nilai persediaan.</span>
           </label>
         </div>
       </form>

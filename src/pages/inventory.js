@@ -639,7 +639,7 @@ function openUnitDetailModal(unitId, engine) {
   const salesHistory = engine.state.sales.filter((s) => s.unitId === u.id);
 
   openModal({
-    title: `Detail Unit — ${u.modelName} ${u.storage}`,
+    title: `Detail Unit - ${u.modelName} ${u.storage}`,
     bodyHTML: `
       <div style="display:flex;gap:16px;align-items:flex-start;margin-bottom:16px;flex-wrap:wrap;">
         ${(() => {
@@ -683,7 +683,7 @@ function openUnitDetailModal(unitId, engine) {
                 .map(
                   (m) => `<div style="font-size:12.5px;padding:6px 0;border-bottom:1px solid var(--border);">
                     <strong>${formatDateID(m.movedDate)}</strong>: ${escapeHTML(storeName(m.fromStoreId))} → ${escapeHTML(storeName(m.toStoreId))}
-                    ${m.notes ? `<span style="color:var(--muted);"> — ${escapeHTML(m.notes)}</span>` : ''}
+                    ${m.notes ? `<span style="color:var(--muted);"> - ${escapeHTML(m.notes)}</span>` : ''}
                   </div>`
                 )
                 .join('')}
@@ -698,7 +698,7 @@ function openUnitDetailModal(unitId, engine) {
               ${salesHistory
                 .map(
                   (s) => `<div style="font-size:12.5px;padding:6px 0;border-bottom:1px solid var(--border);">
-                    <strong>${escapeHTML(s.saleNumber)}</strong> (${formatDateID(s.saleDate)}) — ${escapeHTML(s.customerName)} ·
+                    <strong>${escapeHTML(s.saleNumber)}</strong> (${formatDateID(s.saleDate)}) - ${escapeHTML(s.customerName)} ·
                     <span class="num">${formatIDR(s.salePrice)}</span> · <strong>${escapeHTML(s.status)}</strong>
                   </div>`
                 )
@@ -723,7 +723,7 @@ function openEditUnitModal(unitId, engine) {
   const isRegularPurchase = !u.sourceSaleId;
 
   openModal({
-    title: `Edit Unit — ${u.modelName} (${u.imei1})`,
+    title: `Edit Unit - ${u.modelName} (${u.imei1})`,
     size: 'lg',
     bodyHTML: `
       <form id="edit-unit-form">
@@ -970,7 +970,7 @@ function openReceiveUnitModal(engine, navigate) {
                     ? originOptions
                         .map((og, idx) => `<option value="${escapeHTML(og)}" ${idx === 0 ? 'selected' : ''}>${escapeHTML(og)}</option>`)
                         .join('')
-                    : '<option value="">Belum ada pilihan — tambah di Pengaturan</option>'
+                    : '<option value="">Belum ada pilihan - tambah di Pengaturan</option>'
                 }
               </select>
               <span class="field-hint">Pilihan dropdown dikelola di Pengaturan &rarr; Dropdown &amp; Asal Unit</span>
@@ -1150,7 +1150,7 @@ function openReceiveUnitModal(engine, navigate) {
             { label: 'Unit iPhone', value: `${fd.get('modelName')} ${fd.get('storage')} (${fd.get('color')})` },
             { label: 'Jenis / Asal Unit', value: String(fd.get('originType') || '-') },
             { label: 'IMEI 1 / 2', value: `${fd.get('imei1')}${fd.get('imei2') ? ` / ${fd.get('imei2')}` : ''}` },
-            { label: 'Cabang & Status', value: `${stName} — ${statusLbl}` },
+            { label: 'Cabang & Status', value: `${stName} - ${statusLbl}` },
             { label: 'Harga Modal', value: formatIDR(price), num: true, highlight: true },
             { label: 'Sumber Dana', value: accName },
             { label: 'Foto Unit', value: uploadedPhoto ? 'Terlampir' : 'Belum diunggah' },
@@ -1227,7 +1227,7 @@ function openMoveUnitModal(engine) {
             ${movableUnits
               .map(
                 (u) =>
-                  `<option value="${u.id}">${escapeHTML(u.modelName)} ${escapeHTML(u.storage)} (${u.imei1}) — ${escapeHTML(storeName(u.currentStoreId))}</option>`
+                  `<option value="${u.id}">${escapeHTML(u.modelName)} ${escapeHTML(u.storage)} (${u.imei1}) - ${escapeHTML(storeName(u.currentStoreId))}</option>`
               )
               .join('')}
           </select>

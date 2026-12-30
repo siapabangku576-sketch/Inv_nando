@@ -1,5 +1,5 @@
 // ============================================================================
-// iStock — Supabase REST, Auth & Cloud State Sync Adapter
+// iStock - Supabase REST, Auth & Cloud State Sync Adapter
 // Supports modern Supabase Publishable Keys (sb_publishable_*) and legacy Anon JWTs.
 // Never stores or accepts service_role / sb_secret_* keys in frontend code.
 // ============================================================================
@@ -365,6 +365,13 @@ export class SupabaseAdapter {
       (state.capitalTransactions?.length || 0) +
       (state.stockOpnames?.length || 0) +
       (state.resellerOrders?.length || 0) +
+      (state.resellerDebtPayments?.length || 0) +
+      (state.resellerShippingPayments?.length || 0) +
+      (state.resellerWithdrawals?.length || 0) +
+      (state.resellerExpenses?.length || 0) +
+      (state.resellerStockOpnames?.length || 0) +
+      (state.resellerTransfers?.length || 0) +
+      (state.resellerCapitalTransactions?.length || 0) +
       (state.barters?.length || 0) +
       (state.journalEntries?.length || 0)
     );

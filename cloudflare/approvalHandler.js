@@ -217,7 +217,7 @@ async function mirrorRequestToRelational(sbUrl, sbSecret, req) {
 }
 
 export async function handleApprovalApi({ method, urlPath, authHeader = '', body = null, sbUrl, sbPub, sbSecret }) {
-  // 1. Public Policy (safe for login screen — returns ON/OFF booleans + non-sensitive cloud readiness indicator)
+  // 1. Public Policy (safe for login screen - returns ON/OFF booleans + non-sensitive cloud readiness indicator)
   if (method === 'GET' && urlPath === '/api/auth/public-policy') {
     const [store, defaultMetaRes] = await Promise.all([
       loadApprovalStore(sbUrl, sbSecret),

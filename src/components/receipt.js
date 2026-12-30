@@ -64,7 +64,7 @@ export function formatReceiptWhatsAppText(data) {
 
 /**
  * Build a standards-compliant PDF 1.4 binary wrapping a high-DPI JPEG image.
- * Zero external dependencies — works 100% offline in browser & Node.js.
+ * Zero external dependencies - works 100% offline in browser & Node.js.
  */
 export function buildJpegPdfBytes(jpegBytes, pxWidth, pxHeight) {
   const enc = new TextEncoder();
@@ -430,7 +430,7 @@ export async function sendPaymentReceiptWhatsApp(engine, saleId, paymentId, over
   const phone = String(overridePhone || data.sale.customerPhone || '').trim();
   const normalized = normalizeWhatsAppPhone(phone);
   if (!normalized) {
-    showToast('Nomor WhatsApp tujuan belum diisi — simpan nomor di kolom atas terlebih dahulu', 'warning');
+    showToast('Nomor WhatsApp tujuan belum diisi - simpan nomor di kolom atas terlebih dahulu', 'warning');
     return false;
   }
 
@@ -469,7 +469,7 @@ export async function sendPaymentReceiptWhatsApp(engine, saleId, paymentId, over
 
   const waUrl = buildWhatsAppUrl(normalized, shortCaption);
   window.open(waUrl, '_blank', 'noopener,noreferrer');
-  showToast(`File PDF terunduh & chat WA ke ${phone} terbuka — tinggal lampirkan/drag PDF ke chat!`);
+  showToast(`File PDF terunduh & chat WA ke ${phone} terbuka - tinggal lampirkan/drag PDF ke chat!`);
   return true;
 }
 
@@ -482,7 +482,7 @@ export function openPaymentReceiptModal(engine, saleId, paymentId, targetPhone =
   const isPaidOff = data.remainingAfter === 0;
 
   openModal({
-    title: `Bukti Pembayaran — ${data.receiptNumber}`,
+    title: `Bukti Pembayaran - ${data.receiptNumber}`,
     bodyHTML: `
       <div class="receipt-card" id="printable-receipt">
         <div class="receipt-head">

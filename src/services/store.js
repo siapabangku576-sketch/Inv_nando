@@ -1,5 +1,5 @@
 // ============================================================================
-// iStock — Browser Storage, Auth Session & Supabase Cloud Sync Store Service
+// iStock - Browser Storage, Auth Session & Supabase Cloud Sync Store Service
 // Persists state to LocalStorage for instant UI responsiveness and automatically
 // synchronizes state & auth sessions with Supabase PostgreSQL when connected.
 // ============================================================================
@@ -301,7 +301,7 @@ class AppStore {
         if (!silent) this._emit();
         return true;
       }
-      // ONLY seed cloud if the AUTHORITATIVE server (/api/supabase/sync-pull) explicitly confirmed 0 rows — NEVER with allowEmptyOverwrite!
+      // ONLY seed cloud if the AUTHORITATIVE server (/api/supabase/sync-pull) explicitly confirmed 0 rows - NEVER with allowEmptyOverwrite!
       if (cloud && cloud.exists === false && cloud.authoritative === true) {
         const seedState = { ...this.engine.state };
         delete seedState.isUnhydratedTemplate;

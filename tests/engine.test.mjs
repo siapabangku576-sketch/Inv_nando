@@ -5,7 +5,12 @@ import { createEmptyState, IStockEngine } from '../src/services/engine.js';
 import { createCleanSettingsState, createDemoState } from '../src/services/demoSeed.js';
 import { buildWhatsAppUrl, formatIDRInput, normalizeWhatsAppPhone } from '../src/utils/format.js';
 import { buildJpegPdfBytes, buildPaymentReceiptData, formatReceiptWhatsAppText } from '../src/components/receipt.js';
-import { generateFullReportPDF } from '../src/components/reportPdf.js';
+import {
+  generateFullReportPDF,
+  generateResellerFinancePDF,
+  generateResellerReportPDF,
+  generateTokoFinancePDF,
+} from '../src/components/reportPdf.js';
 
 function createBasicBusiness() {
   const engine = new IStockEngine(createEmptyState({ businessName: 'Test Store', today: '2026-12-01' }));
@@ -974,6 +979,662 @@ describe('iStock Acceptance Criteria & Double-Entry Reconciliation', () => {
     engine.deleteSale(sale.id);
     assert.equal(engine.state.sales.length, 0);
     assert.equal(engine.state.inventoryUnits.find((u) => u.id === u1.id).status, 'AVAILABLE');
+    assert.equal(engine.getBalanceSheet('2026-12-31').selisihNeraca, 0);
+  });
+
+  it('16. Reseller shipping split, Harga Modal, Sampai Toko + BC/IMEI lock, Inventory readiness & Customer Sales flow', () => {
+    const { engine } = createBasicBusiness();
+
+    // 1. Input 5 HP in 1 shipment with Rp100.000 Biaya Pengiriman -> Rp20.000 / HP!
+    const batch = engine.createResellerBatch({
+      batchMeta: {
+        namaTipper: 'Fajar Cargo',
+        pj: 'Raka PJ',
+        namaSeller: 'Supplier KL',
+        tanggalKirim: '2026-12-10',
+        biayaPengirimanTotal: 100_000,
+        isSupplierDebt: true,
+        isPjDebt: true,
+        arrivedAtStore: false,
+      },
+      items: [
+        { tipeHp: 'iPhone 16 Pro Max', kapasitas: '256 GB', warna: 'Desert Titanium', hargaBeli: 18_000_000, pajak: 1_000_000 },
+        { tipeHp: 'iPhone 16 Pro', kapasitas: '256 GB', warna: 'Black Titanium', hargaBeli: 15_000_000, pajak: 900_000 },
+        { tipeHp: 'iPhone 16', kapasitas: '128 GB', warna: 'Pink', hargaBeli: 11_000_000, pajak: 700_000 },
+        { tipeHp: 'iPhone 15 Pro', kapasitas: '256 GB', warna: 'Natural Titanium', hargaBeli: 13_000_000, pajak: 800_000 },
+        { tipeHp: 'iPhone 15', kapasitas: '128 GB', warna: 'Blue', hargaBeli: 9_000_000, pajak: 600_000 },
+      ],
+    });
+
+    assert.equal(batch.length, 5);
+    for (const u of batch) {
+      assert.equal(u.biayaPengiriman, 20_000);
+      assert.equal(u.hargaModal, u.hargaBeli + u.pajak + 20_000);
+      assert.equal(u.arrivedAtStore, false);
+      assert.equal(u.readinessStatus, 'OTW');
+      assert.equal(u.imei1, '');
+      assert.equal(u.isBc, false);
+    }
+    assert.equal(batch[0].hargaModal, 19_020_000);
+
+    // 2. While OTW: cannot set IMEI, cannot set BC, cannot change readiness, cannot sell!
+    assert.throws(() => engine.updateResellerOrder(batch[0].id, { imei1: '1234' }), /Sampai Toko/i);
+    assert.throws(() => engine.updateResellerOrder(batch[0].id, { isBc: true }), /Sampai Toko/i);
+    assert.throws(() => engine.updateResellerReadiness(batch[0].id, 'AVAILABLE'), /Sampai Toko/i);
+    assert.throws(
+      () => engine.sellResellerUnit(batch[0].id, { customerName: 'Budi', tanggalJual: '2026-12-12', hargaJual: 21_000_000 }),
+      /OTW|Sampai Toko/i
+    );
+
+    // 3. Check Sampai Toko per unit -> unlocks BC/Non-BC, IMEI 1/2, and readiness statuses
+    const u0 = engine.markResellerUnitArrived(batch[0].id, {
+      arrivedAtStore: true,
+      tanggalSampai: '2026-12-12',
+      isBc: true,
+      imei1: '9001',
+      imei2: '9002',
+      readinessStatus: 'NOT_READY',
+    });
+    assert.equal(u0.arrivedAtStore, true);
+    assert.equal(u0.isBc, true);
+    assert.equal(u0.imei1, '9001');
+    assert.equal(u0.imei2, '9002');
+    assert.equal(u0.readinessStatus, 'NOT_READY');
+
+    // Cannot sell while Belum Siap Jual or Maintenance
+    assert.throws(
+      () => engine.sellResellerUnit(u0.id, { customerName: 'Budi', tanggalJual: '2026-12-13', hargaJual: 21_000_000 }),
+      /Siap Jual/i
+    );
+    engine.updateResellerReadiness(u0.id, 'MAINTENANCE');
+    assert.equal(engine.state.resellerOrders.find((x) => x.id === u0.id).readinessStatus, 'MAINTENANCE');
+    assert.throws(
+      () => engine.sellResellerUnit(u0.id, { customerName: 'Budi', tanggalJual: '2026-12-13', hargaJual: 21_000_000 }),
+      /Siap Jual/i
+    );
+
+    // Switch to AVAILABLE (Siap Jual) -> Sell to Customer with partial payment + installment!
+    engine.updateResellerReadiness(u0.id, 'AVAILABLE');
+    const soldU0 = engine.sellResellerUnit(u0.id, {
+      customerName: 'Budi Santoso',
+      customerPhone: '08123456789',
+      customerAddress: 'Jakarta Selatan',
+      tanggalJual: '2026-12-13',
+      hargaJual: 21_020_000,
+      salePaymentMethod: 'Transfer Bank',
+      salePaidAmount: 15_000_000,
+      saleNotes: 'DP Transfer BCA',
+    });
+    assert.equal(soldU0.sold, true);
+    assert.equal(soldU0.readinessStatus, 'SOLD');
+    assert.equal(soldU0.hargaJual - soldU0.hargaModal, 2_000_000);
+    assert.equal(soldU0.salePaidAmount, 15_000_000);
+
+    // Add remaining customer payment
+    engine.addResellerSalePayment(u0.id, {
+      paymentDate: '2026-12-14',
+      amount: 6_020_000,
+      method: 'Transfer Bank',
+      notes: 'Pelunasan',
+    });
+    assert.equal(engine.state.resellerOrders.find((x) => x.id === u0.id).salePaidAmount, 21_020_000);
+
+    // Update batch shipping cost (Rp150.000 / 5 = Rp30.000 per HP)
+    engine.updateResellerBatchShipping(batch[0].batchCode, 150_000);
+    assert.equal(engine.state.resellerOrders.find((x) => x.id === batch[1].id).biayaPengiriman, 30_000);
+    assert.equal(engine.state.resellerOrders.find((x) => x.id === batch[1].id).hargaModal, 15_930_000);
+
+    // Cancel sale -> reverts cleanly to Siap Jual keeping BC & IMEI intact
+    engine.cancelResellerSale(u0.id);
+    const reverted = engine.state.resellerOrders.find((x) => x.id === u0.id);
+    assert.equal(reverted.sold, false);
+    assert.equal(reverted.readinessStatus, 'AVAILABLE');
+    assert.equal(reverted.imei1, '9001');
+    assert.equal(reverted.isBc, true);
+
+    // Reseller PDF generates without NaN and without removed LANDING label
+    const pdfRes = generateResellerReportPDF({ engine, rows: engine.state.resellerOrders });
+    const pdfText = new TextDecoder().decode(pdfRes.bytes);
+    assert.ok(pdfText.startsWith('%PDF-1.4'));
+    assert.ok(!pdfText.includes('NaN'));
+    assert.ok(!pdfText.includes('LANDING'));
+    assert.ok(pdfText.includes('HARGA MODAL'));
+  });
+
+  it('17. Reseller automatic debts (Supplier Take & PJ Pajak), multi-card No. Resi join/new, per-resi arrival & balanced Neraca', () => {
+    const { engine } = createBasicBusiness();
+
+    // 1. Multi-card submission:
+    //    Card 1: New Resi RESI-001 (Supplier A, PJ Raka, 2 HP, Ongkir Rp100.000)
+    //    Card 2: Joins RESI-001 from Card 1 (Supplier B, PJ Raka, 3 HP -> total 5 HP in RESI-001 -> Rp20.000/HP!)
+    //    Card 3: New Resi RESI-002 (Supplier A, PJ Dina, 2 HP, Ongkir Rp60.000 -> Rp30.000/HP!)
+    const created = engine.createResellerShipments([
+      {
+        noResi: 'RESI-001',
+        namaTipper: 'Tipper 1',
+        pj: 'Raka',
+        namaSeller: 'Supplier A',
+        tanggalKirim: '2026-12-10',
+        biayaPengirimanTotal: 100_000,
+        items: [
+          { tipeHp: 'iPhone 16 Pro', kapasitas: '256 GB', warna: 'Black Titanium', hargaBeli: 12_000_000, pajak: 900_000 },
+          { tipeHp: 'iPhone 15', kapasitas: '128 GB', warna: 'Pink', hargaBeli: 8_000_000, pajak: 600_000 },
+        ],
+      },
+      {
+        noResi: 'RESI-001',
+        namaTipper: 'Tipper 1',
+        pj: 'Raka',
+        namaSeller: 'Supplier B',
+        tanggalKirim: '2026-12-10',
+        biayaPengirimanTotal: 0,
+        items: [
+          { tipeHp: 'iPhone 15', kapasitas: '256 GB', warna: 'Blue', hargaBeli: 10_000_000, pajak: 500_000 },
+          { tipeHp: 'iPhone 14', kapasitas: '128 GB', warna: 'Midnight', hargaBeli: 7_000_000, pajak: 400_000 },
+          { tipeHp: 'iPhone 14', kapasitas: '256 GB', warna: 'Starlight', hargaBeli: 7_500_000, pajak: 450_000 },
+        ],
+      },
+      {
+        noResi: 'RESI-002',
+        namaTipper: 'Tipper 2',
+        pj: 'Dina',
+        namaSeller: 'Supplier A',
+        tanggalKirim: '2026-12-11',
+        biayaPengirimanTotal: 60_000,
+        items: [
+          { tipeHp: 'iPhone 16', kapasitas: '128 GB', warna: 'Teal', hargaBeli: 11_000_000, pajak: 700_000 },
+          { tipeHp: 'iPhone 16', kapasitas: '256 GB', warna: 'Ultramarine', hargaBeli: 12_500_000, pajak: 800_000 },
+        ],
+      },
+    ]);
+
+    assert.equal(created.length, 7);
+    const resi1Units = engine.state.resellerOrders.filter((r) => r.noResi === 'RESI-001');
+    const resi2Units = engine.state.resellerOrders.filter((r) => r.noResi === 'RESI-002');
+    assert.equal(resi1Units.length, 5);
+    assert.equal(resi2Units.length, 2);
+    for (const u of resi1Units) {
+      assert.equal(u.biayaPengiriman, 20_000);
+      assert.equal(u.hargaModal, u.hargaBeli + u.pajak + 20_000);
+      assert.equal(u.readinessStatus, 'OTW');
+    }
+    for (const u of resi2Units) {
+      assert.equal(u.biayaPengiriman, 30_000);
+      assert.equal(u.hargaModal, u.hargaBeli + u.pajak + 30_000);
+    }
+
+    // 2. Automatic debt accumulation (no checkboxes needed!)
+    let sum = engine.getResellerDebtSummary();
+    const supA = sum.suppliers.find((x) => x.partyName === 'Supplier A');
+    const supB = sum.suppliers.find((x) => x.partyName === 'Supplier B');
+    const pjRaka = sum.pjs.find((x) => x.partyName === 'Raka');
+    const pjDina = sum.pjs.find((x) => x.partyName === 'Dina');
+    assert.equal(supA.totalUtang, 43_500_000); // 12M + 8M + 11M + 12.5M
+    assert.equal(supB.totalUtang, 24_500_000); // 10M + 7M + 7.5M
+    assert.equal(pjRaka.totalUtang, 2_850_000); // 900k + 600k + 500k + 400k + 450k
+    assert.equal(pjDina.totalUtang, 1_500_000); // 700k + 800k
+
+    // Neraca at OTW stage must balance to exact Rp0!
+    let bs = engine.getResellerBalanceSheet('2026-12-31');
+    assert.equal(bs.selisihNeraca, 0);
+    assert.equal(bs.ekuitas.modalTalangan, 160_000); // 100k + 60k shipping fronted
+    assert.equal(bs.ekuitas.akumulasiKeuntungan, 0);
+
+    // 3. Per-No. Resi arrival check + arrival date + BC + IMEI 1/2
+    engine.markResellerResiArrived({
+      resiKey: 'RESI-001',
+      tanggalSampai: '2026-12-12',
+      units: resi1Units.map((u, idx) => ({
+        id: u.id,
+        arrivedAtStore: true,
+        isBc: idx % 2 === 0,
+        imei1: `510${idx}`,
+        imei2: `610${idx}`,
+        readinessStatus: idx === 0 ? 'AVAILABLE' : idx === 1 ? 'MAINTENANCE' : 'NOT_READY',
+      })),
+    });
+    const arrived0 = engine.state.resellerOrders.find((r) => r.id === resi1Units[0].id);
+    assert.equal(arrived0.tanggalSampai, '2026-12-12');
+    assert.equal(arrived0.isBc, true);
+    assert.equal(arrived0.imei1, '5100');
+    assert.equal(arrived0.readinessStatus, 'AVAILABLE');
+
+    // 4. Sell unit 0 (Modal 12_920_000) for 15_420_000 (Keuntungan = +2_500_000!) with partial payment (10M paid, 5.42M piutang)
+    engine.sellResellerUnit(arrived0.id, {
+      customerName: 'Andi Customer',
+      tanggalJual: '2026-12-13',
+      hargaJual: 15_420_000,
+      salePaymentMethod: 'Transfer Bank',
+      salePaidAmount: 10_000_000,
+    });
+
+    // 5. Pay Supplier A partial (10M) & PJ Dina full (1.5M) + CRUD edit/delete
+    const pSup = engine.recordResellerDebtPayment({
+      partyType: 'SUPPLIER',
+      partyName: 'Supplier A',
+      paymentDate: '2026-12-14',
+      amount: 10_000_000,
+      paymentMethod: 'Transfer Bank',
+      notes: 'Cicil tahap 1',
+    });
+    engine.recordResellerDebtPayment({
+      partyType: 'PJ',
+      partyName: 'Dina',
+      paymentDate: '2026-12-14',
+      amount: 1_500_000,
+      paymentMethod: 'Transfer Bank',
+      notes: 'Lunas pajak Dina',
+    });
+
+    assert.throws(
+      () =>
+        engine.recordResellerDebtPayment({
+          partyType: 'SUPPLIER',
+          partyName: 'Supplier A',
+          paymentDate: '2026-12-14',
+          amount: 40_000_000,
+        }),
+      /melebihi sisa utang/i
+    );
+
+    // 6. Verify Laba Rugi & Neraca reconcile to exact Rp0!
+    const pnl = engine.getResellerProfitLoss({ startDate: '2026-12-01', endDate: '2026-12-31' });
+    assert.equal(pnl.unitCount, 1);
+    assert.equal(pnl.omzet, 15_420_000);
+    assert.equal(pnl.hppTotal, 12_920_000);
+    assert.equal(pnl.labaBersih, 2_500_000);
+
+    bs = engine.getResellerBalanceSheet('2026-12-31');
+    assert.equal(bs.selisihNeraca, 0);
+    assert.equal(bs.aset.piutangCustomer, 5_420_000);
+    assert.equal(bs.ekuitas.akumulasiKeuntungan, 2_500_000);
+    assert.equal(bs.liabilitas.utangSupplier, 58_000_000); // 43.5M + 24.5M - 10M
+    assert.equal(bs.liabilitas.utangPj, 2_850_000); // Raka unpaid, Dina paid
+
+    // Edit & Delete debt payment CRUD still preserves Rp0 Neraca
+    engine.updateResellerDebtPayment(pSup.id, { amount: 15_000_000 });
+    assert.equal(engine.getResellerBalanceSheet('2026-12-31').selisihNeraca, 0);
+    engine.deleteResellerDebtPayment(pSup.id);
+    assert.equal(engine.getResellerBalanceSheet('2026-12-31').selisihNeraca, 0);
+
+    // 7. Withdraw net profit (Tarik Keuntungan Rp1.000.000 from Rp2.500.000 -> Sisa = Rp1.500.000, Neraca stays Rp0!)
+    const wd = engine.recordResellerWithdrawal({
+      withdrawalDate: '2026-12-15',
+      amount: 1_000_000,
+      paymentMethod: 'Transfer Bank',
+      notes: 'Tarik untung pribadi',
+    });
+    bs = engine.getResellerBalanceSheet('2026-12-31');
+    assert.equal(bs.ekuitas.akumulasiKeuntungan, 2_500_000);
+    assert.equal(bs.ekuitas.totalDitarik, 1_000_000);
+    assert.equal(bs.ekuitas.sisaKeuntunganBisaDitarik, 1_500_000);
+    assert.equal(bs.selisihNeraca, 0);
+
+    engine.updateResellerWithdrawal(wd.id, { amount: 500_000 });
+    assert.equal(engine.getResellerBalanceSheet('2026-12-31').ekuitas.sisaKeuntunganBisaDitarik, 2_000_000);
+    engine.deleteResellerWithdrawal(wd.id);
+    assert.equal(engine.getResellerBalanceSheet('2026-12-31').ekuitas.sisaKeuntunganBisaDitarik, 2_500_000);
+
+    // 8. Reseller operational expenses reduce Laba Rugi, Neraca & Keuntungan Bisa Diambil while keeping selisihNeraca === 0
+    const exp1 = engine.recordResellerExpense({
+      expenseDate: '2026-12-16',
+      category: 'Packing & Lakban',
+      amount: 300_000,
+      paymentMethod: 'Tunai',
+      notes: 'Bubble wrap + lakban',
+    });
+    const pnlAfterExp = engine.getResellerProfitLoss({ startDate: '2026-12-01', endDate: '2026-12-31' });
+    assert.equal(pnlAfterExp.labaKotor, 2_500_000);
+    assert.equal(pnlAfterExp.totalPengeluaran, 300_000);
+    assert.equal(pnlAfterExp.labaBersih, 2_200_000);
+
+    bs = engine.getResellerBalanceSheet('2026-12-31');
+    assert.equal(bs.ekuitas.keuntunganPenjualan, 2_500_000);
+    assert.equal(bs.ekuitas.totalPengeluaran, 300_000);
+    assert.equal(bs.ekuitas.akumulasiKeuntungan, 2_200_000);
+    assert.equal(bs.ekuitas.sisaKeuntunganBisaDitarik, 2_200_000);
+    assert.equal(bs.selisihNeraca, 0);
+
+    // Withdraw 1_000_000 on top of 300_000 expense -> sisa = 1_200_000
+    const wd2 = engine.recordResellerWithdrawal({
+      withdrawalDate: '2026-12-17',
+      amount: 1_000_000,
+      paymentMethod: 'Transfer Bank',
+      notes: 'Ambil untung bersih',
+    });
+    bs = engine.getResellerBalanceSheet('2026-12-31');
+    assert.equal(bs.ekuitas.sisaKeuntunganBisaDitarik, 1_200_000);
+    assert.equal(bs.selisihNeraca, 0);
+
+    // Generate valid binary PDFs for Reseller Laba Rugi, Reseller Neraca, Toko Laba Rugi & Toko Neraca
+    const pdfPnl = generateResellerFinancePDF({ engine, mode: 'pnl', startDate: '2026-12-01', endDate: '2026-12-31' });
+    const pdfBal = generateResellerFinancePDF({ engine, mode: 'balance', asOfDate: '2026-12-31' });
+    const pdfTokoPnl = generateTokoFinancePDF({ engine, mode: 'pnl', startDate: '2026-12-01', endDate: '2026-12-31' });
+    const pdfTokoBal = generateTokoFinancePDF({ engine, mode: 'balance', startDate: '2026-12-01', endDate: '2026-12-31' });
+    assert.ok(pdfPnl.bytes.length > 1000 && new TextDecoder().decode(pdfPnl.bytes.slice(0, 8)) === '%PDF-1.4');
+    assert.ok(pdfBal.bytes.length > 1000 && new TextDecoder().decode(pdfBal.bytes.slice(0, 8)) === '%PDF-1.4');
+    assert.ok(pdfTokoPnl.bytes.length > 1000 && new TextDecoder().decode(pdfTokoPnl.bytes.slice(0, 8)) === '%PDF-1.4');
+    assert.ok(pdfTokoBal.bytes.length > 1000 && new TextDecoder().decode(pdfTokoBal.bytes.slice(0, 8)) === '%PDF-1.4');
+
+    // 9. Simple Neraca ("Neraca Bayi"):
+    //    - Period profit & withdrawals reset to Rp0 next month (Jan 2027)
+    //    - Running Stock, Cash, and Debts carry forward continuously!
+    //    - In Toko, ADJUSTMENT_OUT and Store Loans NEVER leak into Prive!
+    const rslDec = engine.getResellerSimpleSummary({ startDate: '2026-12-01', endDate: '2026-12-31' });
+    assert.equal(rslDec.periodPnl.labaBersih, 2_200_000);
+    assert.equal(rslDec.ditarikPeriode, 1_000_000);
+    assert.equal(rslDec.sisaKeuntunganPeriode, 1_200_000);
+    assert.ok(rslDec.running.persediaanTotal > 0);
+    assert.ok(rslDec.running.totalUtangPembelian > 0);
+
+    const rslJan = engine.getResellerSimpleSummary({ startDate: '2027-01-01', endDate: '2027-01-31' });
+    assert.equal(rslJan.periodPnl.labaBersih, 0);
+    assert.equal(rslJan.ditarikPeriode, 0);
+    assert.equal(rslJan.sisaKeuntunganPeriode, 0);
+    assert.equal(rslJan.running.persediaanTotal, rslDec.running.persediaanTotal);
+    assert.equal(rslJan.running.totalUtangPembelian, rslDec.running.totalUtangPembelian);
+
+    // Toko pure Prive check (ADJUSTMENT_OUT Rp964.000 & Store Loan must NOT show up as Prive!)
+    const { engine: tokoEng, storeA, pmTransfer, accMain, pltDirect } = createBasicBusiness();
+    const uToko = tokoEng.receiveUnit({
+      receivedDate: '2026-12-02',
+      modelName: 'iPhone 15 Pro',
+      storage: '256 GB',
+      color: 'Black Titanium',
+      imei1: '8822',
+      storeId: storeA.id,
+      purchasePrice: 10_000_000,
+      purchaseMethodId: pmTransfer.id,
+      purchaseAccountId: accMain.id,
+    });
+    tokoEng.createSale({
+      unitId: uToko.id,
+      saleDate: '2026-12-05',
+      customerName: 'Budi',
+      salePrice: 15_000_000, // profit 5_000_000
+      platformId: pltDirect.id,
+      initialPaymentAmount: 15_000_000,
+      paymentMethodId: pmTransfer.id,
+      targetAccountId: accMain.id,
+    });
+    // Record ADJUSTMENT_OUT 964_000 + Store Loan 2_000_000 + pure Prive 1_000_000
+    tokoEng.recordCapitalTransaction({
+      accountId: accMain.id,
+      txType: 'ADJUSTMENT_OUT',
+      txDate: '2026-12-06',
+      amount: 964_000,
+      notes: 'Penyesuaian saldo bank',
+    });
+    tokoEng.recordCapitalTransaction({
+      accountId: accMain.id,
+      txType: 'DRAWING',
+      txDate: '2026-12-07',
+      amount: 2_000_000,
+      isLoan: true,
+      borrowerName: 'Niko',
+      notes: 'Pinjam saldo toko',
+    });
+    tokoEng.recordCapitalTransaction({
+      accountId: accMain.id,
+      txType: 'DRAWING',
+      txDate: '2026-12-08',
+      amount: 1_000_000,
+      isLoan: false,
+      notes: 'Tarik untung Desember',
+    });
+
+    const tokoDec = tokoEng.getTokoSimpleSummary({ startDate: '2026-12-01', endDate: '2026-12-31' });
+    assert.equal(tokoDec.unitCount, 1);
+    assert.equal(tokoDec.periodPnl.labaBersih, 5_000_000);
+    assert.equal(tokoDec.privePeriode, 1_000_000); // Pure Prive ONLY, NOT 1_964_000!
+    assert.equal(tokoDec.sisaKeuntunganPeriode, 4_000_000);
+    assert.equal(tokoDec.running.remainingLoan, 2_000_000);
+    assert.equal(tokoDec.running.totalStockCount, 0);
+    // Safe withdrawal guardrail: default safeCashReserve = 5_000_000, cash is plenty -> batasAmanAmbil = full 4_000_000
+    assert.equal(tokoDec.safeWithdraw.cadanganKasToko, 5_000_000);
+    assert.equal(tokoDec.safeWithdraw.batasAmanAmbil, 4_000_000);
+    assert.equal(tokoDec.safeWithdraw.untungNyangkutDiStok, 0);
+    // If reserve is raised above cash - 1_500_000, batasAmanAmbil caps cleanly so shop real cash never empties!
+    const customReserve = tokoDec.running.kasDanRekening - 1_500_000;
+    tokoEng.updateBusiness({ safeCashReserve: customReserve });
+    const tokoCapped = tokoEng.getTokoSimpleSummary({ startDate: '2026-12-01', endDate: '2026-12-31' });
+    assert.equal(tokoCapped.safeWithdraw.batasAmanAmbil, 1_500_000);
+    assert.equal(tokoCapped.safeWithdraw.sisaKasSetelahTarikAman, customReserve);
+    assert.equal(
+      tokoCapped.safeWithdraw.batasAmanAmbil +
+        tokoCapped.safeWithdraw.untungDitahanUntukPegangan +
+        tokoCapped.safeWithdraw.untungNyangkutDiStok,
+      tokoCapped.sisaKeuntunganPeriode
+    );
+    tokoEng.updateBusiness({ safeCashReserve: 5_000_000 });
+
+    const tokoAll = tokoEng.getTokoSimpleSummary({ startDate: '', endDate: '' });
+    assert.equal(tokoAll.periodPnl.labaBersih, 5_000_000);
+    assert.equal(tokoAll.privePeriode, 1_000_000);
+    assert.equal(tokoAll.sisaKeuntunganPeriode, 4_000_000);
+    const pdfTokoBalAll = generateTokoFinancePDF({ engine: tokoEng, mode: 'balance', startDate: '', endDate: '' });
+    assert.ok(pdfTokoBalAll.bytes.length > 1000 && new TextDecoder().decode(pdfTokoBalAll.bytes.slice(0, 8)) === '%PDF-1.4');
+
+    const tokoJan = tokoEng.getTokoSimpleSummary({ startDate: '2027-01-01', endDate: '2027-01-31' });
+    assert.equal(tokoJan.periodPnl.labaBersih, 0);
+    assert.equal(tokoJan.privePeriode, 0);
+    assert.equal(tokoJan.sisaKeuntunganPeriode, 0);
+    assert.equal(tokoJan.running.kasDanRekening, tokoDec.running.kasDanRekening);
+    assert.equal(tokoJan.running.remainingLoan, 2_000_000);
+
+    // 10. Reseller Stock Opname (SO): loads arrived unsold units, scans IMEI, logs extra, syncs physical status on finalize
+    const rso = engine.createResellerStockOpname({
+      opnameDate: '2026-12-18',
+      auditorName: 'Nando',
+      notes: 'SO Mingguan Reseller',
+    });
+    assert.ok(rso.soNumber.startsWith('SOR-20261218-'));
+    // In RESI-001: 5 arrived, 1 sold -> 4 arrived unsold units loaded (OTW units from RESI-002 excluded!)
+    assert.equal(rso.items.length, 4);
+
+    const scanOk = engine.scanResellerOpnameImei(rso.id, '5101');
+    assert.equal(scanOk.result, 'FOUND');
+    assert.equal(scanOk.item.checkStatus, 'FOUND');
+
+    // Change physical status of found unit from MAINTENANCE -> AVAILABLE
+    engine.checkResellerOpnameItem(rso.id, scanOk.item.unitId, { physicalStatus: 'AVAILABLE', notes: 'Sudah normal' });
+
+    // Scan unknown IMEI -> logged as extra item
+    const scanExtra = engine.scanResellerOpnameImei(rso.id, '9999');
+    assert.equal(scanExtra.result, 'EXTRA');
+    assert.equal(rso.extraItems.length, 1);
+
+    // Finalize -> unchecked becomes MISSING, physical status syncs back to resellerOrders!
+    engine.finalizeResellerStockOpname(rso.id, { markUncheckedAsMissing: true, syncPhysicalStatus: true });
+    assert.equal(rso.status, 'COMPLETED');
+    assert.equal(rso.items.filter((i) => i.checkStatus === 'MISSING').length, 3);
+    const syncedOrder = engine.state.resellerOrders.find((r) => r.id === scanOk.item.unitId);
+    assert.equal(syncedOrder.readinessStatus, 'AVAILABLE');
+
+    engine.reopenResellerStockOpname(rso.id);
+    assert.equal(rso.status, 'DRAFT');
+    engine.deleteResellerStockOpname(rso.id);
+    assert.equal(engine.state.resellerStockOpnames.length, 0);
+
+    // Update & Delete expense CRUD
+    engine.updateResellerExpense(exp1.id, { amount: 200_000, category: 'Operasional Toko' });
+    assert.equal(engine.getResellerBalanceSheet('2026-12-31').ekuitas.sisaKeuntunganBisaDitarik, 1_300_000);
+    assert.equal(engine.getResellerBalanceSheet('2026-12-31').selisihNeraca, 0);
+    engine.deleteResellerExpense(exp1.id);
+    engine.deleteResellerWithdrawal(wd2.id);
+    assert.equal(engine.getResellerBalanceSheet('2026-12-31').ekuitas.sisaKeuntunganBisaDitarik, 2_500_000);
+    assert.equal(engine.getResellerBalanceSheet('2026-12-31').selisihNeraca, 0);
+  });
+
+  it('18. Reseller separate Kas & Rekening, Mutasi Saldo & Modal/Pinjaman are 100% isolated from Toko finances', () => {
+    const { engine } = createBasicBusiness();
+    const tokoCashBefore = engine.getTotalCashBalance('2026-12-31');
+    const tokoAccountsBefore = engine.state.accounts.length;
+    const tokoTransfersBefore = engine.state.transfers.length;
+    const tokoCapBefore = engine.state.capitalTransactions.length;
+
+    // 1. Add 2 Reseller-only accounts
+    const rBca = engine.addResellerAccount({
+      name: 'BCA Reseller',
+      type: 'main_bank',
+      openingBalance: 50_000_000,
+      openingDate: '2026-12-01',
+    });
+    const rKas = engine.addResellerAccount({
+      name: 'Kas Tunai Reseller',
+      type: 'cash',
+      openingBalance: 5_000_000,
+      openingDate: '2026-12-01',
+    });
+    assert.equal(engine.getResellerAccountBalance(rBca.id), 50_000_000);
+    assert.equal(engine.getResellerAccountBalance(rKas.id), 5_000_000);
+    assert.equal(engine.getResellerTotalCashBalance(), 55_000_000);
+
+    // 2. Reseller transfer (Mutasi Saldo) 10M from BCA -> Kas with 5k admin fee
+    const rTrf = engine.transferResellerBalance({
+      transferDate: '2026-12-05',
+      sourceAccountId: rBca.id,
+      destinationAccountId: rKas.id,
+      amount: 10_000_000,
+      fee: 5_000,
+      notes: 'Tarik tunai reseller',
+    });
+    assert.equal(engine.getResellerAccountBalance(rBca.id), 39_995_000);
+    assert.equal(engine.getResellerAccountBalance(rKas.id), 15_000_000);
+
+    // 3. Reseller Store Loan (3M) -> blocks regular capital injection without repayment checkbox -> repay full
+    engine.recordResellerCapitalTransaction({
+      accountId: rKas.id,
+      txType: 'DRAWING',
+      txDate: '2026-12-06',
+      amount: 3_000_000,
+      isLoan: true,
+      borrowerName: 'Nando',
+      notes: 'Pinjam saldo reseller',
+    });
+    assert.equal(engine.getResellerLoanSummary().remainingLoan, 3_000_000);
+    assert.throws(
+      () =>
+        engine.recordResellerCapitalTransaction({
+          accountId: rKas.id,
+          txType: 'INJECTION',
+          txDate: '2026-12-07',
+          amount: 1_000_000,
+          isLoanRepayment: false,
+          notes: 'Setor tanpa balikin',
+        }),
+      /Balikin Pinjaman/i
+    );
+    engine.recordResellerCapitalTransaction({
+      accountId: rKas.id,
+      txType: 'INJECTION',
+      txDate: '2026-12-07',
+      amount: 3_000_000,
+      isLoanRepayment: true,
+      notes: 'Balikin lunas',
+    });
+    assert.equal(engine.getResellerLoanSummary().remainingLoan, 0);
+    assert.equal(engine.getResellerAccountBalance(rKas.id), 15_000_000);
+
+    // 4. Reseller expense (500k from Kas) & statement check
+    engine.recordResellerExpense({
+      expenseDate: '2026-12-08',
+      category: 'Packing & Lakban',
+      amount: 500_000,
+      paymentMethod: 'Tunai',
+      accountId: rKas.id,
+      notes: 'Lakban reseller',
+    });
+    assert.equal(engine.getResellerAccountBalance(rKas.id), 14_500_000);
+    const stmt = engine.getResellerAccountStatement(rKas.id, '2026-12-01', '2026-12-31');
+    assert.equal(stmt.closingBalance, 14_500_000);
+    assert.ok(stmt.rows.length >= 4);
+
+    // 5. Reseller Shipping Payments (direct on shipment input + deferred payment + edit/delete CRUD)
+    engine.createResellerShipments([
+      {
+        noResi: 'RESI-DIRECT-01',
+        namaTipper: 'Tipper A',
+        pj: 'PJ A',
+        namaSeller: 'Sup A',
+        tanggalKirim: '2026-12-09',
+        biayaPengirimanTotal: 100_000,
+        shippingAccountId: rKas.id,
+        items: [
+          { tipeHp: 'iPhone 15', kapasitas: '128 GB', warna: 'Black', hargaBeli: 8_000_000, pajak: 500_000 },
+          { tipeHp: 'iPhone 15', kapasitas: '256 GB', warna: 'Blue', hargaBeli: 9_000_000, pajak: 500_000 },
+        ],
+      },
+      {
+        noResi: 'RESI-LATER-02',
+        namaTipper: 'Tipper B',
+        pj: 'PJ B',
+        namaSeller: 'Sup B',
+        tanggalKirim: '2026-12-09',
+        biayaPengirimanTotal: 150_000,
+        items: [
+          { tipeHp: 'iPhone 16', kapasitas: '128 GB', warna: 'Teal', hargaBeli: 11_000_000, pajak: 600_000 },
+        ],
+      },
+    ]);
+    // Direct shipping (100k) deducted immediately from Kas -> 14_400_000
+    assert.equal(engine.getResellerAccountBalance(rKas.id), 14_400_000);
+    let shipSum = engine.getResellerShippingSummary();
+    assert.equal(shipSum.totals.totalOngkirAll, 250_000);
+    assert.equal(shipSum.totals.totalDibayarAll, 100_000);
+    assert.equal(shipSum.totals.sisaBelumBayarAll, 150_000);
+    assert.equal(shipSum.totals.unpaidResiCount, 1);
+
+    // Pay deferred shipping (150k) partially then update -> full, verify statement contains BIAYA_ONGKIR
+    const sp1 = engine.recordResellerShippingPayment({
+      noResi: 'RESI-LATER-02',
+      paymentDate: '2026-12-10',
+      amount: 100_000,
+      accountId: rKas.id,
+      paymentMethod: 'Tunai',
+      notes: 'DP ongkir',
+    });
+    assert.equal(engine.getResellerAccountBalance(rKas.id), 14_300_000);
+    assert.throws(
+      () =>
+        engine.recordResellerShippingPayment({
+          noResi: 'RESI-LATER-02',
+          paymentDate: '2026-12-10',
+          amount: 80_000,
+          accountId: rKas.id,
+        }),
+      /melebihi sisa ongkir/i
+    );
+    engine.updateResellerShippingPayment(sp1.id, { amount: 150_000, notes: 'Lunas ongkir' });
+    assert.equal(engine.getResellerAccountBalance(rKas.id), 14_250_000);
+    shipSum = engine.getResellerShippingSummary();
+    assert.equal(shipSum.totals.sisaBelumBayarAll, 0);
+    assert.equal(shipSum.totals.unpaidResiCount, 0);
+
+    const stmtAfterShip = engine.getResellerAccountStatement(rKas.id, '2026-12-01', '2026-12-31');
+    assert.ok(stmtAfterShip.rows.some((r) => r.sourceType === 'BIAYA_ONGKIR'));
+
+    // Delete shipping payment restores Kas balance cleanly
+    engine.deleteResellerShippingPayment(sp1.id);
+    assert.equal(engine.getResellerAccountBalance(rKas.id), 14_400_000);
+    assert.equal(engine.getResellerShippingSummary().totals.sisaBelumBayarAll, 150_000);
+
+    // 6. Reseller transfer update & delete CRUD
+    engine.updateResellerTransfer(rTrf.id, { amount: 8_000_000, fee: 0 });
+    assert.equal(engine.getResellerAccountBalance(rBca.id), 42_000_000);
+    engine.deleteResellerTransfer(rTrf.id);
+    assert.equal(engine.getResellerAccountBalance(rBca.id), 50_000_000);
+
+    // 7. Account deletion guard if account has history; clean delete for empty account
+    assert.throws(() => engine.deleteResellerAccount(rBca.id), /riwayat transaksi/i);
+    const rEmpty = engine.addResellerAccount({ name: 'OVO Sementara', type: 'ewallet', openingBalance: 0 });
+    engine.deleteResellerAccount(rEmpty.id);
+
+    // 8. 100% ISOLATION GUARANTEE: Toko finances must remain completely untouched!
+    assert.equal(engine.getTotalCashBalance('2026-12-31'), tokoCashBefore);
+    assert.equal(engine.state.accounts.length, tokoAccountsBefore);
+    assert.equal(engine.state.transfers.length, tokoTransfersBefore);
+    assert.equal(engine.state.capitalTransactions.length, tokoCapBefore);
     assert.equal(engine.getBalanceSheet('2026-12-31').selisihNeraca, 0);
   });
 });
